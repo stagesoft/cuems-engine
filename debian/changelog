@@ -1,3 +1,17 @@
+cuems-engine (0.1.0rc6-10) bookworm; urgency=medium
+
+  * The deb ships python-rtmidi's compiled module (rtmidi/_rtmidi*.so). Every
+    engine deb since rc4-1 deleted all .so files of the venv as "provided by
+    cuems-utils", but cuems-utils does not ship rtmidi: a box installed from
+    packages alone failed at start with "No module named 'rtmidi._rtmidi'"
+    (boxes cloned from the old image had the file by hand). The build now keeps
+    that one .so and fails if it is missing.
+  * Contains rc6-6 to rc6-9 (see below), which were testing releases: among
+    them the auto-continue wait rule of rc6-9 (read its note before upgrading
+    a venue).
+
+ -- Ion Reguera <ion@stagelab.coop>  Wed, 02 Dec 2026 21:00:00 +0100
+
 cuems-engine (0.1.0rc6-9) bookworm; urgency=medium
 
   * Merge rc_1 into debian/bookworm (0.1.0rc6-9, 1amfwm7jnqf, PR #55):
