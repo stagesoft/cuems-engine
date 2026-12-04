@@ -8,11 +8,24 @@ JACK Connection Manager
 
 This module provides a simple interface for managing JACK audio connections
 using the python-jack (JACK-Client) library.
+
+One request at a time (1amfwm7mmq0). A manager's jack.Client is shared by
+every thread of the engine (arm, GO, re-arm, STOP), and libjack lets one thread
+at a time talk to a client: two requests on one client's socket cross or lose
+their replies ("Could not read result type"), and a client closed under
+another thread's call is freed memory. At jaen on 2026-12-04 seven audio cues
+arming at once killed the node-engine with SIGSEGV; on test3 the same load gave
+4 failures in 10 cycles (3 SIGSEGV, 1 hang). So every use of the client, its
+opening and its closing included, happens under the manager's lock.
 """
 
+import errno
 import re
 import shutil
 import subprocess
+import threading
+from contextlib import contextmanager
+from time import monotonic, sleep
 
 try:
     import jack
@@ -20,6 +33,8 @@ except (ImportError, OSError):
     jack = None
 
 from cuemsutils.log import Logger, logged
+
+from ..tools import test_knobs
 
 # 869feynrj §4.5d: the playback latency comes from `jack_lsp -l -p`, not from
 # the Python client. The venv's JACK-Client (0.5.7 on the deployed stack) has
@@ -29,6 +44,20 @@ JACK_LSP = "jack_lsp"
 JACK_LSP_TIMEOUT_S = 2.0
 _PLAYBACK_LATENCY = re.compile(r"port playback latency = \[\s*(\d+)\s+(\d+)\s*\]")
 _PROPERTIES = re.compile(r"properties:\s*(.*)")
+
+# 1amfwm7mmq0, D4 b (Ion, 2026-12-04): a call waits for the client at most
+# LOCK_WAIT_S, then gives up. A call already inside libjack cannot be
+# interrupted, so a stuck one would otherwise stall every JACK call of the node
+# (the STOP's included) for good.
+LOCK_WAIT_S = 5.0
+# A hold longer than this logs one WARNING with its duration.
+SLOW_HOLD_S = 1.0
+
+
+class JackClientBusy(jack.JackError if jack is not None else Exception):
+    """A call gave up waiting for the client (another call has held it past
+    LOCK_WAIT_S). Raised inside the class only; the public methods return
+    their failure value and ``busy()`` says why."""
 
 
 def parse_jack_lsp_playback_latency(text: str) -> int | None:
@@ -81,10 +110,93 @@ class JackConnectionManager:
         """
         self.client_name = client_name
         self._client = None
+        self._init_lock_state()
         self._initialize_client()
 
+    def _init_lock_state(self):
+        """The lock around every use of the client (1amfwm7mmq0). Re-entrant:
+        a connect's reset and retry run inside the connect's own hold. It is
+        the innermost lock of the engine: nothing called under it takes
+        another one (only jack and Logger)."""
+        self._lock = threading.RLock()
+        # The current outermost hold: (id, op, since), or None. Its id marks
+        # it stuck (_stuck) when a waiter gave up on it.
+        self._owner = None
+        self._hold = None
+        self._hold_seq = 0
+        self._stuck = None
+        self._mark = threading.Lock()
+
+    def busy(self) -> bool:
+        """True while the client is held by a call a waiter gave up on: a
+        failure value returned meanwhile means "could not ask", not an answer
+        from JACK. Callers that would misread one check this (AudioMixer's
+        port wait and repair, run_cue's GO port check)."""
+        hold = self._hold
+        return hold is not None and self._stuck == hold[0]
+
+    def _give_up(self, op: str, hold) -> None:
+        """A waiter gives up: the first one on this hold logs one ERROR and
+        marks the hold stuck. Always raises JackClientBusy."""
+        first = False
+        with self._mark:
+            if hold is not None and self._stuck != hold[0]:
+                self._stuck = hold[0]
+                first = True
+        if first:
+            Logger.error(
+                f"JACK client busy: {op} gave up after {LOCK_WAIT_S:.1f} s; "
+                f"{hold[1]} has held the client for {monotonic() - hold[2]:.1f} s "
+                "(1amfwm7mmq0). JACK calls fail at once until it returns: audio "
+                "cues armed meanwhile may be SILENT"
+            )
+        raise JackClientBusy(f"{op}: gave up waiting for the JACK client")
+
+    @contextmanager
+    def _held(self, op: str):
+        """Hold the client for `op`, waiting at most LOCK_WAIT_S.
+
+        Nested calls of the holder (a connect's reset and retry) go straight
+        in, whatever any marker says. Another thread tries without blocking
+        first; then, unless the current hold is already marked stuck (it gives
+        up at once), it waits up to LOCK_WAIT_S. The first waiter to give up
+        on a hold logs one ERROR naming both operations and marks that hold
+        stuck; the mark ends with the hold. Nothing is reset: the stuck call
+        may still return."""
+        lock = self._lock
+        if self._owner == threading.get_ident():
+            with lock:
+                yield
+            return
+        if not lock.acquire(blocking=False):
+            hold = self._hold
+            if hold is not None and self._stuck == hold[0]:
+                raise JackClientBusy(f"{op}: the JACK client is held by {hold[1]}")
+            if not lock.acquire(timeout=LOCK_WAIT_S):
+                hold = self._hold
+                if hold is None and lock.acquire(blocking=False):
+                    pass  # the hold ended just now: go on
+                else:
+                    self._give_up(op, hold)
+        self._hold_seq += 1
+        hold = (self._hold_seq, op, monotonic())
+        self._owner = threading.get_ident()
+        self._hold = hold
+        try:
+            yield
+        finally:
+            took = monotonic() - hold[2]
+            with self._mark:
+                if self._stuck == hold[0]:
+                    self._stuck = None
+            self._hold = None
+            self._owner = None
+            lock.release()
+            if took > SLOW_HOLD_S:
+                Logger.warning(f"JACK client held {took:.1f} s by {op}")
+
     def _initialize_client(self):
-        """Initialize the JACK client."""
+        """Initialize the JACK client. Called with the client held."""
         if jack is None:
             Logger.warning(
                 "JACK library not available -- JackConnectionManager running"
@@ -104,12 +216,23 @@ class JackConnectionManager:
 
     @property
     def client(self):
-        """Get the JACK client, reinitializing if necessary."""
-        if self._client is None:
-            self._initialize_client()
-        return self._client
+        """Get the JACK client, reinitializing if necessary.
 
-    def _reset_client(self):
+        An open client is returned without waiting for the lock: the callers
+        outside this class only test it for None (AudioMixer). Opening one
+        happens under the lock."""
+        client = self._client
+        if client is not None:
+            return client
+        try:
+            with self._held("open the JACK client"):
+                if self._client is None:
+                    self._initialize_client()
+                return self._client
+        except JackClientBusy:
+            return self._client
+
+    def _reset_client(self, failed=None):
         """Discard the current client so the next access reinitializes.
 
         Needed because jackd can deregister our client after a process-graph
@@ -117,13 +240,24 @@ class JackConnectionManager:
         Python still holds a reference to a dead handle; every subsequent
         connect/disconnect silently returns -1. Calling this on a JackError
         lets the retry path get a fresh, registered client.
+
+        Under the lock, and only if `failed` (the client the error came from)
+        is still the current one: a client is closed once, and never under
+        another thread's call (1amfwm7mmq0, the SIGSEGV).
         """
-        if self._client is not None:
-            try:
-                self._client.close()
-            except Exception:
-                pass
-            self._client = None
+        try:
+            with self._held("reset the JACK client"):
+                if self._client is None:
+                    return
+                if failed is not None and self._client is not failed:
+                    return
+                try:
+                    self._client.close()
+                except Exception:
+                    pass
+                self._client = None
+        except JackClientBusy:
+            pass
 
     @logged
     def get_ports(
@@ -144,26 +278,31 @@ class JackConnectionManager:
         Returns:
             List of port names
         """
-        if self.client is None:
-            Logger.error("JACK client not initialized")
-            return []
-
         try:
-            ports = self.client.get_ports(
-                name_pattern=pattern if pattern else "",
-                is_audio=is_audio,
-                is_output=is_output,
-                is_input=is_input,
-            )
-            port_names = [p.name for p in ports]
-            Logger.debug(f"Found {len(port_names)} JACK ports")
-            return port_names
+            with self._held(f"get_ports {pattern!r}"):
+                client = self.client
+                if client is None:
+                    Logger.error("JACK client not initialized")
+                    return []
 
-        except jack.JackError as e:
-            Logger.error(f"Error getting JACK ports: {e}")
-            return []
-        except Exception as e:
-            Logger.error(f"Unexpected error getting JACK ports: {e}")
+                try:
+                    ports = client.get_ports(
+                        name_pattern=pattern if pattern else "",
+                        is_audio=is_audio,
+                        is_output=is_output,
+                        is_input=is_input,
+                    )
+                    port_names = [p.name for p in ports]
+                    Logger.debug(f"Found {len(port_names)} JACK ports")
+                    return port_names
+
+                except jack.JackError as e:
+                    Logger.error(f"Error getting JACK ports: {e}")
+                    return []
+                except Exception as e:
+                    Logger.error(f"Unexpected error getting JACK ports: {e}")
+                    return []
+        except JackClientBusy:
             return []
 
     def port_exists(self, port_name: str) -> bool:
@@ -175,13 +314,18 @@ class JackConnectionManager:
         Returns:
             True if the port exists, False otherwise
         """
-        if self.client is None:
-            return False
-
         try:
-            ports = self.client.get_ports(name_pattern=f"^{port_name}$")
-            return len(ports) > 0
-        except Exception:
+            with self._held(f"port_exists {port_name}"):
+                client = self.client
+                if client is None:
+                    return False
+
+                try:
+                    ports = client.get_ports(name_pattern=f"^{port_name}$")
+                    return len(ports) > 0
+                except Exception:
+                    return False
+        except JackClientBusy:
             return False
 
     @logged
@@ -195,27 +339,48 @@ class JackConnectionManager:
         Returns:
             True if connection successful, False otherwise
         """
+        try:
+            with self._held(f"connect {source_port} -> {destination_port}"):
+                return self._connect(source_port, destination_port)
+        except JackClientBusy:
+            return False
+
+    def _connect(self, source_port: str, destination_port: str) -> bool:
+        """connect_by_name with the client held: the call and its retry are
+        one critical section.
+
+        No is_connected() check first: connect itself says an edge exists
+        (EEXIST, jack.h:992-993), and that query would sleep 1.1 periods
+        whenever a graph change is pending (jackd2 WaitGraphChange), which
+        every connect and disconnect leaves behind."""
         for attempt in (0, 1):
-            if self.client is None:
+            client = self.client
+            if client is None:
                 Logger.error("JACK client not initialized")
                 return False
             try:
-                if self.is_connected(source_port, destination_port):
-                    Logger.debug(
-                        f"Ports already connected: {source_port} ->"
-                        f"{destination_port}"
-                    )
-                    return True
-                self.client.connect(source_port, destination_port)
+                if attempt == 0:
+                    stall_s = test_knobs.jack_stall_s()
+                    if stall_s:
+                        sleep(stall_s)  # rig only: a stuck libjack call
+                client.connect(source_port, destination_port)
                 Logger.info(f"Connected {source_port} -> {destination_port}")
                 return True
             except jack.JackError as e:
+                if getattr(e, "code", None) == errno.EEXIST:
+                    # Connected already (another thread wired it, or a stale
+                    # diff): success, and no sign of a dead client.
+                    Logger.debug(
+                        f"Ports already connected: {source_port} -> "
+                        f"{destination_port}"
+                    )
+                    return True
                 if attempt == 0:
                     Logger.warning(
                         f"connect failed, retrying with fresh client:"
                         f"{source_port} -> {destination_port}: {e}"
                     )
-                    self._reset_client()
+                    self._reset_client(client)
                     continue
                 Logger.warning(
                     f"Failed to connect {source_port} -> {destination_port}: {e}"
@@ -237,12 +402,46 @@ class JackConnectionManager:
         Returns:
             True if disconnection successful, False otherwise
         """
+        try:
+            with self._held(f"disconnect {source_port} -> {destination_port}"):
+                return self._disconnect(source_port, destination_port)
+        except JackClientBusy:
+            return False
+
+    def _edge_state(self, client, source_port: str, destination_port: str) -> str:
+        """'gone' (no source port), 'absent' (no such edge) or 'present'.
+        A query that fails raises JackError: it tells nothing."""
+        ports = client.get_ports(name_pattern=f"^{source_port}$")
+        if not ports:
+            return "gone"
+        connections = client.get_all_connections(ports[0])
+        if destination_port in [c.name for c in connections]:
+            return "present"
+        return "absent"
+
+    def _disconnect(self, source_port: str, destination_port: str) -> bool:
+        """disconnect_by_name with the client held.
+
+        What is not there is disconnected already (1amfwm7mmq0 scope 4):
+        disconnect_player lists a port's edges, then disconnects them one by
+        one, and a player that exits in between, or an edge another thread
+        removed, must not cost a reset of the shared client. A query that
+        failed is a failure like any other: reset, then one retry."""
         for attempt in (0, 1):
-            if self.client is None:
+            client = self.client
+            if client is None:
                 Logger.error("JACK client not initialized")
                 return False
             try:
-                self.client.disconnect(source_port, destination_port)
+                state = self._edge_state(client, source_port, destination_port)
+                if state != "present":
+                    why = "port gone" if state == "gone" else "not connected"
+                    Logger.debug(
+                        f"Nothing to disconnect ({why}): "
+                        f"{source_port} -> {destination_port}"
+                    )
+                    return True
+                client.disconnect(source_port, destination_port)
                 Logger.info(f"Disconnected {source_port} -> {destination_port}")
                 return True
             except jack.JackError as e:
@@ -251,7 +450,7 @@ class JackConnectionManager:
                         f"disconnect failed, retrying with fresh client:"
                         f"{source_port} -> {destination_port}: {e}"
                     )
-                    self._reset_client()
+                    self._reset_client(client)
                     continue
                 Logger.warning(
                     f"Failed to disconnect {source_port} -> {destination_port}: {e}"
@@ -272,30 +471,35 @@ class JackConnectionManager:
         Returns:
             List of connected port names
         """
-        if self.client is None:
-            Logger.error("JACK client not initialized")
-            return []
-
         try:
-            # Get the port object
-            ports = self.client.get_ports(name_pattern=f"^{port_name}$")
-            if not ports:
-                Logger.warning(f"Port not found: {port_name}")
-                return []
+            with self._held(f"get_connections {port_name}"):
+                client = self.client
+                if client is None:
+                    Logger.error("JACK client not initialized")
+                    return []
 
-            port = ports[0]
+                try:
+                    # Get the port object
+                    ports = client.get_ports(name_pattern=f"^{port_name}$")
+                    if not ports:
+                        Logger.warning(f"Port not found: {port_name}")
+                        return []
 
-            # Get connections
-            connections = self.client.get_all_connections(port)
-            connection_names = [conn.name for conn in connections]
+                    port = ports[0]
 
-            return connection_names
+                    # Get connections
+                    connections = client.get_all_connections(port)
+                    connection_names = [conn.name for conn in connections]
 
-        except jack.JackError as e:
-            Logger.error(f"Error getting connections for port {port_name}: {e}")
-            return []
-        except Exception as e:
-            Logger.error(f"Unexpected error getting connections: {e}")
+                    return connection_names
+
+                except jack.JackError as e:
+                    Logger.error(f"Error getting connections for port {port_name}: {e}")
+                    return []
+                except Exception as e:
+                    Logger.error(f"Unexpected error getting connections: {e}")
+                    return []
+        except JackClientBusy:
             return []
 
     @logged
@@ -321,9 +525,13 @@ class JackConnectionManager:
         engine's user, jackd's, with a 2 s timeout); the rate and the period
         are the JACK client's. Called once at node start, on the starting
         thread (869feynrj §4.5d: a node's output latency is known before
-        any audio player exists)."""
-        client = self.client
-        if client is None:
+        any audio player exists).
+
+        jack_lsp runs outside the client lock (up to 2 s); the rate and the
+        period are read afterwards, under the lock, from the client current
+        then: another thread may have reset and reopened it meanwhile
+        (1amfwm7mmq0)."""
+        if self.client is None:
             Logger.warning("JACK playback latency: no JACK client")
             return None
         try:
@@ -340,18 +548,32 @@ class JackConnectionManager:
             frames = parse_jack_lsp_playback_latency(done.stdout or "")
             if frames is None:
                 raise RuntimeError("no physical playback port in jack_lsp -l -p")
-            return frames, int(client.samplerate), int(client.blocksize)
+            with self._held("playback_latency rate and period"):
+                client = self._client
+                if client is None:
+                    raise RuntimeError("the JACK client was reset during jack_lsp")
+                return frames, int(client.samplerate), int(client.blocksize)
         except Exception as e:
             Logger.warning(f"JACK playback latency query failed: {e!r}")
             return None
 
     def __del__(self):
-        """Cleanup JACK client on deletion."""
-        if self._client is not None:
-            try:
-                self._client.close()
-                Logger.debug(
-                    f"JACK connection manager client '{self.client_name}' closed"
-                )
-            except Exception as e:
-                Logger.debug(f"Error closing JACK client: {e}")
+        """Cleanup JACK client on deletion. Never blocks: with the lock held
+        elsewhere (which a collected manager should not see) the close is
+        skipped rather than made under another thread's call."""
+        lock = getattr(self, "_lock", None)
+        if lock is not None and not lock.acquire(blocking=False):
+            return
+        try:
+            client = getattr(self, "_client", None)
+            if client is not None:
+                try:
+                    client.close()
+                    Logger.debug(
+                        f"JACK connection manager client '{self.client_name}' closed"
+                    )
+                except Exception as e:
+                    Logger.debug(f"Error closing JACK client: {e}")
+        finally:
+            if lock is not None:
+                lock.release()

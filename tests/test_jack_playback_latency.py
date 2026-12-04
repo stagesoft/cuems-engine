@@ -27,6 +27,8 @@ def _manager(client=SimpleNamespace(samplerate=48000, blocksize=512)):
     m = object.__new__(JCM.JackConnectionManager)
     m.client_name = "test"
     m._client = client
+    # __init__ is skipped: the lock state it sets up (1amfwm7mmq0) too.
+    JCM.JackConnectionManager._init_lock_state(m)
     return m
 
 
@@ -107,3 +109,35 @@ def test_node_start_reads_it():
     ):
         node._init_out_latency()
     assert abs(node._out_latency_ms - (1536 + 512) * 1000 / 48000) < 1e-6
+
+
+def test_the_rate_is_read_from_the_client_current_after_jack_lsp():
+    """1amfwm7mmq0 scope 1: jack_lsp runs outside the client lock (up to
+    2 s), and another thread may reset and reopen the client meanwhile. The
+    rate and the period come from the client current after it, read under
+    the lock; the one captured before is never used again (it may be
+    closed)."""
+    m = _manager()
+
+    def reopened_meanwhile(*a, **k):
+        m._client = SimpleNamespace(samplerate=96000, blocksize=256)
+        return _done(FIXTURE.read_text())
+
+    with patch(RUN, side_effect=reopened_meanwhile), patch(LOG):
+        assert m.playback_latency() == (1536, 96000, 256)
+
+
+def test_a_client_reset_during_jack_lsp_is_none():
+    m = _manager()
+
+    def reset_meanwhile(*a, **k):
+        m._client = None
+        return _done(FIXTURE.read_text())
+
+    with (
+        patch(RUN, side_effect=reset_meanwhile),
+        patch.object(JCM.JackConnectionManager, "_initialize_client"),
+        patch(LOG) as log,
+    ):
+        assert m.playback_latency() is None
+    log.warning.assert_called_once()
