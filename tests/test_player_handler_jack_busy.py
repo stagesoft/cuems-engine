@@ -88,7 +88,8 @@ def test_stop_behind_a_held_client_finishes_within_about_T(world):
         for p in players.values():
             p.p.kill.assert_called_once()
         assert ph._audio_players_by_id == {}
-        assert jcm.busy() is True
+        # The waiters marked the hold stuck (the main thread made no call).
+        assert jcm._hold is not None and jcm._stuck == jcm._hold[0]
     finally:
         world.release()
     holder.join(2)

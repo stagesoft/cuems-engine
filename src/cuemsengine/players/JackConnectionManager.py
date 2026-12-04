@@ -53,6 +53,15 @@ LOCK_WAIT_S = 5.0
 # A hold longer than this logs one WARNING with its duration.
 SLOW_HOLD_S = 1.0
 
+# jack_get_ports takes a POSIX extended regular expression.
+_ERE_SPECIAL = frozenset(".[]()*+?{}|^$\\")
+
+
+def _exact(port_name: str) -> str:
+    """A name_pattern that matches exactly `port_name`: its ERE
+    metacharacters escaped, anchored at both ends."""
+    return "^" + "".join("\\" + c if c in _ERE_SPECIAL else c for c in port_name) + "$"
+
 
 class JackClientBusy(jack.JackError if jack is not None else Exception):
     """A call gave up waiting for the client (another call has held it past
@@ -126,18 +135,20 @@ class JackConnectionManager:
         self._hold_seq = 0
         self._stuck = None
         self._mark = threading.Lock()
+        self._local = threading.local()  # .gave_up: this thread's last call
 
     def busy(self) -> bool:
-        """True while the client is held by a call a waiter gave up on: a
-        failure value returned meanwhile means "could not ask", not an answer
-        from JACK. Callers that would misread one check this (AudioMixer's
-        port wait and repair, run_cue's GO port check)."""
-        hold = self._hold
-        return hold is not None and self._stuck == hold[0]
+        """True when the last call this thread made gave up waiting for the
+        client: its failure value means "could not ask", not an answer from
+        JACK. Callers that would misread one check this right after the call
+        (AudioMixer's port wait and repair, run_cue's GO port check). Per
+        thread, so the holder returning meanwhile does not erase it."""
+        return getattr(self._local, "gave_up", False)
 
     def _give_up(self, op: str, hold) -> None:
         """A waiter gives up: the first one on this hold logs one ERROR and
         marks the hold stuck. Always raises JackClientBusy."""
+        self._local.gave_up = True
         first = False
         with self._mark:
             if hold is not None and self._stuck != hold[0]:
@@ -171,6 +182,7 @@ class JackConnectionManager:
         if not lock.acquire(blocking=False):
             hold = self._hold
             if hold is not None and self._stuck == hold[0]:
+                self._local.gave_up = True
                 raise JackClientBusy(f"{op}: the JACK client is held by {hold[1]}")
             if not lock.acquire(timeout=LOCK_WAIT_S):
                 hold = self._hold
@@ -178,6 +190,7 @@ class JackConnectionManager:
                     pass  # the hold ended just now: go on
                 else:
                     self._give_up(op, hold)
+        self._local.gave_up = False
         self._hold_seq += 1
         hold = (self._hold_seq, op, monotonic())
         self._owner = threading.get_ident()
@@ -321,7 +334,7 @@ class JackConnectionManager:
                     return False
 
                 try:
-                    ports = client.get_ports(name_pattern=f"^{port_name}$")
+                    ports = client.get_ports(name_pattern=_exact(port_name))
                     return len(ports) > 0
                 except Exception:
                     return False
@@ -411,7 +424,7 @@ class JackConnectionManager:
     def _edge_state(self, client, source_port: str, destination_port: str) -> str:
         """'gone' (no source port), 'absent' (no such edge) or 'present'.
         A query that fails raises JackError: it tells nothing."""
-        ports = client.get_ports(name_pattern=f"^{source_port}$")
+        ports = client.get_ports(name_pattern=_exact(source_port))
         if not ports:
             return "gone"
         connections = client.get_all_connections(ports[0])
@@ -480,7 +493,7 @@ class JackConnectionManager:
 
                 try:
                     # Get the port object
-                    ports = client.get_ports(name_pattern=f"^{port_name}$")
+                    ports = client.get_ports(name_pattern=_exact(port_name))
                     if not ports:
                         Logger.warning(f"Port not found: {port_name}")
                         return []

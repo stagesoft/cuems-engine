@@ -584,6 +584,19 @@ class TestDisconnectWhatIsNotThere:
         assert jcm.disconnect_by_name(OUT[0], INP[0]) is True
         assert (OUT[0], INP[0]) not in world.edges
 
+    def test_a_port_name_with_regex_characters_is_matched_literally(self, world):
+        """Change review (codex): jack_get_ports takes a regular expression;
+        "Player (1):out" must find itself, or its edge is never removed."""
+        world.ports |= {"Player (1):out", "a.b:out"}
+        world.edges |= {("Player (1):out", INP[0]), ("a.b:out", INP[1])}
+        jcm = JackConnectionManager("jcm_test")
+        assert jcm.port_exists("Player (1):out") is True
+        assert jcm.port_exists("axb:out") is False
+        assert jcm.get_connections("Player (1):out") == [INP[0]]
+        assert jcm.disconnect_by_name("Player (1):out", INP[0]) is True
+        assert jcm.disconnect_by_name("a.b:out", INP[1]) is True
+        assert world.edges.isdisjoint({("Player (1):out", INP[0]), ("a.b:out", INP[1])})
+
     def test_failed_query_is_a_failure_never_done(self, world):
         """The query that cannot tell (crossed reply): the normal failure
         path, reset and one retry; never True."""
@@ -615,17 +628,18 @@ class TestBoundedWait:
         jcm = JackConnectionManager("jcm_test")
         holder = self._hold(world, jcm)
         try:
-            ok, took = run_within(lambda: jcm.port_exists(OUT[1]), 3)
-            assert ok is False
+            ok, took = run_within(lambda: (jcm.port_exists(OUT[1]), jcm.busy()), 3)
+            assert ok == (False, True)
             assert short_wait * 0.8 <= took < short_wait + 0.5
-            assert jcm.busy() is True
 
-            ok, took = run_within(lambda: jcm.connect_by_name(OUT[1], INP[1]), 3)
-            assert ok is False
+            ok, took = run_within(
+                lambda: (jcm.connect_by_name(OUT[1], INP[1]), jcm.busy()), 3
+            )
+            assert ok == (False, True)
             assert took < 0.1
 
-            ok, took = run_within(lambda: jcm.get_connections(OUT[0]), 3)
-            assert ok == []
+            ok, took = run_within(lambda: (jcm.get_connections(OUT[0]), jcm.busy()), 3)
+            assert ok == ([], True)
             assert took < 0.1
 
             assert _errors(log) == 1
@@ -635,9 +649,10 @@ class TestBoundedWait:
         holder.join(2)
         assert not holder.is_alive()
         # The hold has ended: its marker no longer blocks anyone.
-        assert jcm.busy() is False
-        ok, took = run_within(lambda: jcm.connect_by_name(OUT[1], INP[1]), 3)
-        assert ok is True
+        ok, took = run_within(
+            lambda: (jcm.connect_by_name(OUT[1], INP[1]), jcm.busy()), 3
+        )
+        assert ok == (True, False)
         assert took < 0.1
         assert (OUT[1], INP[1]) in world.edges
         assert world.max_inside == 1
@@ -667,14 +682,48 @@ class TestBoundedWait:
         assert result["ok"] is True
         assert (OUT[0], INP[0]) in world.edges
         assert _errors(log) == 1
-        assert jcm.busy() is False
 
     def test_an_uncontended_call_does_not_wait(self, world, short_wait):
         jcm = JackConnectionManager("jcm_test")
-        ok, took = run_within(lambda: jcm.connect_by_name(OUT[0], INP[0]), 3)
-        assert ok is True
+        ok, took = run_within(
+            lambda: (jcm.connect_by_name(OUT[0], INP[0]), jcm.busy()), 3
+        )
+        assert ok == (True, False)
         assert took < 0.1
-        assert jcm.busy() is False
+
+    def test_busy_outlives_the_hold_it_gave_up_on(self, world, short_wait, log):
+        """Change review (codex): the holder may return between a call giving
+        up and its caller asking busy(). The answer belongs to the caller's
+        thread: still True until that thread's next call."""
+        jcm = JackConnectionManager("jcm_test")
+        holder = self._hold(world, jcm)
+
+        def caller():
+            first = jcm.port_exists(OUT[1])
+            world.release()
+            holder.join(2)
+            after_release = jcm.busy()
+            second = jcm.port_exists(OUT[1])
+            return first, after_release, second, jcm.busy()
+
+        try:
+            got, _ = run_within(caller, 3)
+        finally:
+            world.release()
+        assert got == (False, True, True, False)
+
+    def test_busy_is_per_thread(self, world, short_wait, log):
+        """A thread whose own calls got through is not busy because another
+        thread gave up."""
+        jcm = JackConnectionManager("jcm_test")
+        assert jcm.port_exists(OUT[1]) is True
+        holder = self._hold(world, jcm)
+        try:
+            got, _ = run_within(lambda: (jcm.port_exists(OUT[1]), jcm.busy()), 3)
+            assert got == (False, True)
+            assert jcm.busy() is False
+        finally:
+            world.release()
 
 
 class TestStallKnobAndSlowHold:
