@@ -54,6 +54,7 @@ class TestAudioMixer:
         """Mock JackConnectionManager."""
         with patch("cuemsengine.players.AudioMixer.JackConnectionManager") as mock_conn:
             mock_instance = Mock()
+            mock_instance.busy.return_value = False
             mock_instance.get_ports.return_value = [
                 "system:playback_1",
                 "system:playback_2",
@@ -176,6 +177,8 @@ def _fake_conn_man(ports, edges=None, connect_result=True):
     else:
         cm.connect_by_name.return_value = connect_result
     cm.disconnect_by_name.return_value = True
+    # A Mock's busy() is truthy: say plainly the client is not held (1amfwm7mmq0).
+    cm.busy.return_value = False
     return cm
 
 
@@ -1404,3 +1407,71 @@ def test_sleep_patch_ignores_other_threads():
         time.sleep(0.25)
     assert done.is_set()
     assert sleeps == [0.25]
+
+
+class TestJackClientBusy:
+    """1amfwm7mmq0 scope 5: a JackConnectionManager call that gave up waiting
+    for the shared client (another call holds it past T) returns its failure
+    value, and conn_man.busy() says why. The callers that would misread that
+    value check busy(): it is not "port not registered yet", not "stray
+    removed", not "player crashed"."""
+
+    @staticmethod
+    def _busy_conn_man():
+        cm = Mock()
+        cm.client = object()
+        cm.busy.return_value = True
+        cm.port_exists.return_value = False
+        cm.get_connections.return_value = []
+        cm.is_connected.return_value = False
+        cm.connect_by_name.return_value = False
+        cm.disconnect_by_name.return_value = False
+        return cm
+
+    def test_port_wait_stops_at_once(self):
+        """Fable F1: a STOP behind a held client re-armed 7 cues at ~29 x
+        0.5 s of port polling each (~105 s); each now gives up at once."""
+        cm = self._busy_conn_man()
+        m = _build_bare_mixer(OUTS2, cm)
+        with _this_thread_sleeps() as sleeps:
+            ok = m.connect_player_to_outputs(
+                PL, selected_outputs=OUTS2, max_retries=30, retry_delay=0.5
+            )
+        assert ok is False
+        assert cm.port_exists.call_count == 1
+        assert sleeps == []
+        cm.connect_by_name.assert_not_called()
+
+    def test_a_stray_unchecked_while_busy_is_kept(self):
+        cm = self._busy_conn_man()
+        m = _build_bare_mixer(OUTS2, cm)
+        stray = (P0, "system:playback_1")
+        assert m.repair_player_connections([], [stray]) == (True, [stray])
+
+    def test_a_stray_whose_recheck_gave_up_is_kept(self):
+        cm = self._busy_conn_man()
+        cm.is_connected.side_effect = [True, False]
+        m = _build_bare_mixer(OUTS2, cm)
+        stray = (P0, "system:playback_1")
+        assert m.repair_player_connections([], [stray]) == (True, [stray])
+
+    def test_busy_at_go_is_not_a_crashed_player(self, caplog):
+        """run_cue's GO port check: a port query that gave up is no proof the
+        player died between arm and GO; the cue is not aborted."""
+        from types import SimpleNamespace
+
+        from cuemsengine.cues import run_cue
+
+        cm = self._busy_conn_man()
+        mixer = Mock()
+        mixer.conn_man = cm
+        with (
+            patch.object(
+                run_cue, "_audio_wiring_target", return_value=(mixer, PL, OUTS2)
+            ),
+            patch.object(run_cue, "_timed_wiring_check", return_value=False),
+            caplog.at_level(logging.WARNING),
+        ):
+            ok = run_cue._audio_ports_ok_at_go(SimpleNamespace(id="cue-1"))
+        assert ok is True
+        assert "subprocess likely crashed" not in caplog.text
