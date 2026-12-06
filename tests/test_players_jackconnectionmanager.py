@@ -1,13 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileContributor: Adrià Masip <adria@stagelab.coop>
+# SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
 
+import errno
+import random
+import threading
+import time
 from unittest.mock import MagicMock, Mock, patch
 
 import jack
 import pytest
 
+from cuemsengine.players import JackConnectionManager as JCM
 from cuemsengine.players.JackConnectionManager import JackConnectionManager
+
+from .jack_fake import World, run_within
 
 
 class TestJackConnectionManager:
@@ -180,13 +188,18 @@ class TestJackConnectionManager:
         mock_jack_client.connect.assert_called_once_with("source:output", "dest:input")
 
     def test_connect_by_name_already_connected(self, jack_manager, mock_jack_client):
-        """Test connecting JACK ports that are already connected."""
-        # Mock is_connected to return True
-        with patch.object(jack_manager, "is_connected", return_value=True):
-            result = jack_manager.connect_by_name("source:output", "dest:input")
+        """An edge that already exists (EEXIST, jack.h:992-993) is connected:
+        True, and the client is not reset (1amfwm7mmq0 C3). No is_connected
+        pre-check: connect itself says so."""
+        mock_jack_client.connect.side_effect = jack.JackErrorCode(
+            "Connection 'source:output' -> 'dest:input' already exists", errno.EEXIST
+        )
 
-            assert result is True
-            mock_jack_client.connect.assert_not_called()
+        result = jack_manager.connect_by_name("source:output", "dest:input")
+
+        assert result is True
+        mock_jack_client.connect.assert_called_once_with("source:output", "dest:input")
+        mock_jack_client.close.assert_not_called()
 
     def test_connect_by_name_jack_error(self, jack_manager, mock_jack_client):
         """Test connecting JACK ports with JACK error."""
@@ -218,20 +231,29 @@ class TestJackConnectionManager:
 
             assert result is False
 
+    # The fixture's ports all exist and test_client:output_1 is connected to
+    # system:playback_1 (get_all_connections). disconnect_by_name looks at the
+    # edge first (1amfwm7mmq0 scope 4), so these tests disconnect an edge that
+    # is there; an absent edge is tested below with the fake JACK.
+
     def test_disconnect_by_name_success(self, jack_manager, mock_jack_client):
         """Test disconnecting JACK ports successfully."""
-        result = jack_manager.disconnect_by_name("source:output", "dest:input")
+        result = jack_manager.disconnect_by_name(
+            "test_client:output_1", "system:playback_1"
+        )
 
         assert result is True
         mock_jack_client.disconnect.assert_called_once_with(
-            "source:output", "dest:input"
+            "test_client:output_1", "system:playback_1"
         )
 
     def test_disconnect_by_name_jack_error(self, jack_manager, mock_jack_client):
         """Test disconnecting JACK ports with JACK error."""
         mock_jack_client.disconnect.side_effect = jack.JackError("Port not found")
 
-        result = jack_manager.disconnect_by_name("source:output", "dest:input")
+        result = jack_manager.disconnect_by_name(
+            "test_client:output_1", "system:playback_1"
+        )
 
         assert result is False
 
@@ -239,7 +261,9 @@ class TestJackConnectionManager:
         """Test disconnecting JACK ports with unexpected error."""
         mock_jack_client.disconnect.side_effect = Exception("Unexpected error")
 
-        result = jack_manager.disconnect_by_name("source:output", "dest:input")
+        result = jack_manager.disconnect_by_name(
+            "test_client:output_1", "system:playback_1"
+        )
 
         assert result is False
 
@@ -398,3 +422,328 @@ class TestJackConnectionManager:
                 "test_client:output_1", "system:playback_1"
             )
             assert result is True
+
+
+# ---------------------------------------------------------------------------
+# 1amfwm7mmq0: one request at a time on the shared JACK client.
+#
+# jaen, 2026-12-04: the node-engine died with SIGSEGV when seven audio cues
+# armed at once on one AudioMixer's JackConnectionManager. Its jack.Client is
+# shared by every thread with no lock: two requests on one client cross their
+# replies (C1, and the 19:03 hang on test3), a reset closes the client under
+# another thread's call (C2, the SIGSEGV), and an edge that already exists
+# (EEXIST) was taken for a dead client and reset it (C3). These tests run the
+# manager against tests/jack_fake.py, which counts what libjack would do
+# instead of crashing.
+# ---------------------------------------------------------------------------
+
+CLIENT = "cuemsengine.players.JackConnectionManager.jack.Client"
+OUT = ("pl:out0", "pl:out1")
+INP = ("mix:in0", "mix:in1")
+BOGUS = ("nobody:out", "nobody:in")
+
+
+@pytest.fixture
+def world():
+    w = World(ports=OUT + INP)
+    with patch(CLIENT, new=w.client):
+        yield w
+    w.release()
+
+
+@pytest.fixture
+def short_wait():
+    """T = 0.3 s instead of 5 s (the plan's D4 b), so the tests stay fast."""
+    with patch.object(JCM, "LOCK_WAIT_S", 0.3, create=True):
+        yield 0.3
+
+
+@pytest.fixture
+def log():
+    with patch.object(JCM, "Logger") as logger:
+        yield logger
+
+
+def _errors(log):
+    return log.error.call_count
+
+
+class TestOneRequestAtATime:
+    def test_threads_never_meet_inside_the_client(self, world):
+        """C1 + C2: 8 threads connect, disconnect, query and fail (bogus ports
+        drive the reset path); never two inside a client, never a call on a
+        closed client, never a client closed twice."""
+        world.delay = 0.001
+        jcm = JackConnectionManager("jcm_test")
+        stop = time.monotonic() + 1.5
+
+        def worker(seed):
+            rnd = random.Random(seed)
+            while time.monotonic() < stop:
+                r = rnd.random()
+                src, dst = rnd.choice(OUT), rnd.choice(INP)
+                if r < 0.15:
+                    src, dst = BOGUS
+                if r < 0.45:
+                    jcm.connect_by_name(src, dst)
+                elif r < 0.7:
+                    jcm.disconnect_by_name(src, dst)
+                elif r < 0.85:
+                    jcm.get_connections(src)
+                else:
+                    jcm.port_exists(src)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        assert not any(t.is_alive() for t in threads)
+        assert world.max_inside == 1
+        assert world.after_close == 0
+        assert world.double_close == 0
+
+    def test_an_existing_edge_is_connected_and_resets_nothing(self, world):
+        """C3: jaen's 'already exists (17)'. The query misses the edge (a
+        graph change pending), connect says EEXIST: that is success."""
+        world.edges.add((OUT[0], INP[0]))
+        world.stale_edges = True
+        jcm = JackConnectionManager("jcm_test")
+
+        assert jcm.connect_by_name(OUT[0], INP[0]) is True
+        assert world.ops("close") == []
+        assert len(world.clients) == 1
+
+    def test_no_is_connected_query_before_a_connect(self, world):
+        """The pre-check is gone: a query sleeps 1.1 periods while a graph
+        change is pending (jackd2 WaitGraphChange) and would be serialised
+        under the lock for nothing."""
+        jcm = JackConnectionManager("jcm_test")
+        assert jcm.connect_by_name(OUT[0], INP[0]) is True
+        assert world.ops("get_all_connections") == []
+        assert world.ops("connect") == [(OUT[0], INP[0])]
+
+    def test_parallel_failures_close_each_client_once(self, world):
+        """C2: four threads fail at once on one client. The 18:39 and 19:19
+        crashes: jack.Client.close from _reset_client while another thread
+        was in it. Each client is closed once, and nothing runs on a closed
+        one."""
+        world.close_delay = 0.05
+        world.delay = 0.01
+        jcm = JackConnectionManager("jcm_test")
+        barrier = threading.Barrier(4)
+
+        def fail():
+            barrier.wait()
+            return jcm.connect_by_name(*BOGUS)
+
+        threads = [threading.Thread(target=fail) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        assert world.double_close == 0
+        assert world.after_close == 0
+        assert world.max_inside == 1
+
+    def test_a_reset_after_a_real_failure_still_retries(self, world):
+        """D3: a dead handle (jackd dropped the client) is still recovered:
+        reset, a fresh client, one retry."""
+        jcm = JackConnectionManager("jcm_test")
+
+        def dead(client, src, dst):
+            raise jack.JackErrorCode("Error connecting (-1)", -1)
+
+        world.connect_hooks.append(dead)
+        assert jcm.connect_by_name(OUT[0], INP[0]) is True
+        assert len(world.clients) == 2
+        assert world.clients[0].closed == 1
+        assert (OUT[0], INP[0]) in world.edges
+
+
+class TestDisconnectWhatIsNotThere:
+    """Scope 4: disconnect_player lists a port's edges, then disconnects them
+    one by one (AudioMixer.py:645-651). A player that exits in between, or an
+    edge another thread removed, must not cost a reset of the shared client."""
+
+    def test_port_gone_is_done_without_a_call(self, world):
+        jcm = JackConnectionManager("jcm_test")
+        assert jcm.disconnect_by_name("gone:out0", INP[0]) is True
+        assert world.ops("disconnect") == []
+        assert world.ops("close") == []
+
+    def test_absent_edge_is_done_without_a_call(self, world):
+        jcm = JackConnectionManager("jcm_test")
+        assert jcm.disconnect_by_name(OUT[0], INP[0]) is True
+        assert world.ops("disconnect") == []
+        assert world.ops("close") == []
+
+    def test_present_edge_is_disconnected(self, world):
+        world.edges.add((OUT[0], INP[0]))
+        jcm = JackConnectionManager("jcm_test")
+        assert jcm.disconnect_by_name(OUT[0], INP[0]) is True
+        assert (OUT[0], INP[0]) not in world.edges
+
+    def test_a_port_name_with_regex_characters_is_matched_literally(self, world):
+        """Change review (codex): jack_get_ports takes a regular expression;
+        "Player (1):out" must find itself, or its edge is never removed."""
+        world.ports |= {"Player (1):out", "a.b:out"}
+        world.edges |= {("Player (1):out", INP[0]), ("a.b:out", INP[1])}
+        jcm = JackConnectionManager("jcm_test")
+        assert jcm.port_exists("Player (1):out") is True
+        assert jcm.port_exists("axb:out") is False
+        assert jcm.get_connections("Player (1):out") == [INP[0]]
+        assert jcm.disconnect_by_name("Player (1):out", INP[0]) is True
+        assert jcm.disconnect_by_name("a.b:out", INP[1]) is True
+        assert world.edges.isdisjoint({("Player (1):out", INP[0]), ("a.b:out", INP[1])})
+
+    def test_failed_query_is_a_failure_never_done(self, world):
+        """The query that cannot tell (crossed reply): the normal failure
+        path, reset and one retry; never True."""
+        world.edges.add((OUT[0], INP[0]))
+        world.query_fails = True
+        jcm = JackConnectionManager("jcm_test")
+        assert jcm.disconnect_by_name(OUT[0], INP[0]) is False
+        assert world.clients[0].closed == 1
+        assert (OUT[0], INP[0]) in world.edges
+
+
+class TestBoundedWait:
+    """Scope 5 / D4 b: a call waits for the client at most T, then gives up.
+    One ERROR per hold, then fail fast while that hold lasts; nothing is
+    reset; calls work again once the holder returns."""
+
+    @staticmethod
+    def _hold(world, jcm):
+        """A connect stuck inside libjack, on its own thread."""
+        world.wedge()
+        holder = threading.Thread(
+            target=jcm.connect_by_name, args=(OUT[0], INP[0]), daemon=True
+        )
+        holder.start()
+        assert world.wedged.wait(2)
+        return holder
+
+    def test_give_up_after_T_then_fail_fast(self, world, short_wait, log):
+        jcm = JackConnectionManager("jcm_test")
+        holder = self._hold(world, jcm)
+        try:
+            ok, took = run_within(lambda: (jcm.port_exists(OUT[1]), jcm.busy()), 3)
+            assert ok == (False, True)
+            assert short_wait * 0.8 <= took < short_wait + 0.5
+
+            ok, took = run_within(
+                lambda: (jcm.connect_by_name(OUT[1], INP[1]), jcm.busy()), 3
+            )
+            assert ok == (False, True)
+            assert took < 0.1
+
+            ok, took = run_within(lambda: (jcm.get_connections(OUT[0]), jcm.busy()), 3)
+            assert ok == ([], True)
+            assert took < 0.1
+
+            assert _errors(log) == 1
+            assert world.ops("close") == []
+        finally:
+            world.release()
+        holder.join(2)
+        assert not holder.is_alive()
+        # The hold has ended: its marker no longer blocks anyone.
+        ok, took = run_within(
+            lambda: (jcm.connect_by_name(OUT[1], INP[1]), jcm.busy()), 3
+        )
+        assert ok == (True, False)
+        assert took < 0.1
+        assert (OUT[1], INP[1]) in world.edges
+        assert world.max_inside == 1
+
+    def test_the_holders_nested_retry_ignores_the_marker(self, world, short_wait, log):
+        """The holder's first attempt fails slowly (a dead handle); a waiter
+        gives up meanwhile and marks the hold stuck. The holder's reset and
+        retry are its own nested calls: they go on and succeed."""
+        jcm = JackConnectionManager("jcm_test")
+
+        def slow_dead(client, src, dst):
+            time.sleep(short_wait + 0.4)
+            raise jack.JackErrorCode("Error connecting (-1)", -1)
+
+        world.connect_hooks.append(slow_dead)
+        result = {}
+        holder = threading.Thread(
+            target=lambda: result.setdefault("ok", jcm.connect_by_name(OUT[0], INP[0])),
+            daemon=True,
+        )
+        holder.start()
+        time.sleep(0.05)
+        ok, _ = run_within(lambda: jcm.port_exists(OUT[1]), 3)
+        assert ok is False  # gave up and marked the hold
+        holder.join(3)
+        assert not holder.is_alive()
+        assert result["ok"] is True
+        assert (OUT[0], INP[0]) in world.edges
+        assert _errors(log) == 1
+
+    def test_an_uncontended_call_does_not_wait(self, world, short_wait):
+        jcm = JackConnectionManager("jcm_test")
+        ok, took = run_within(
+            lambda: (jcm.connect_by_name(OUT[0], INP[0]), jcm.busy()), 3
+        )
+        assert ok == (True, False)
+        assert took < 0.1
+
+    def test_busy_outlives_the_hold_it_gave_up_on(self, world, short_wait, log):
+        """Change review (codex): the holder may return between a call giving
+        up and its caller asking busy(). The answer belongs to the caller's
+        thread: still True until that thread's next call."""
+        jcm = JackConnectionManager("jcm_test")
+        holder = self._hold(world, jcm)
+
+        def caller():
+            first = jcm.port_exists(OUT[1])
+            world.release()
+            holder.join(2)
+            after_release = jcm.busy()
+            second = jcm.port_exists(OUT[1])
+            return first, after_release, second, jcm.busy()
+
+        try:
+            got, _ = run_within(caller, 3)
+        finally:
+            world.release()
+        assert got == (False, True, True, False)
+
+    def test_busy_is_per_thread(self, world, short_wait, log):
+        """A thread whose own calls got through is not busy because another
+        thread gave up."""
+        jcm = JackConnectionManager("jcm_test")
+        assert jcm.port_exists(OUT[1]) is True
+        holder = self._hold(world, jcm)
+        try:
+            got, _ = run_within(lambda: (jcm.port_exists(OUT[1]), jcm.busy()), 3)
+            assert got == (False, True)
+            assert jcm.busy() is False
+        finally:
+            world.release()
+
+
+class TestStallKnobAndSlowHold:
+    def test_the_stall_knob_holds_the_client_and_warns(self, world, log):
+        """AC6 c's rig hook: the connect holds the client (others wait), and
+        a hold past SLOW_HOLD_S logs one WARNING with its duration."""
+        jcm = JackConnectionManager("jcm_test")
+        with (
+            patch.object(JCM.test_knobs, "jack_stall_s", side_effect=[0.4, None]),
+            patch.object(JCM, "SLOW_HOLD_S", 0.2),
+        ):
+            holder = threading.Thread(
+                target=jcm.connect_by_name, args=(OUT[0], INP[0]), daemon=True
+            )
+            holder.start()
+            time.sleep(0.1)
+            ok, took = run_within(lambda: jcm.port_exists(OUT[1]), 3)
+            holder.join(2)
+        assert ok is True
+        assert took >= 0.2
+        slow = [c for c in log.warning.call_args_list if "held" in str(c)]
+        assert len(slow) == 1
+        assert (OUT[0], INP[0]) in world.edges

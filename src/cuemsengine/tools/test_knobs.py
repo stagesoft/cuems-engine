@@ -42,6 +42,15 @@ in the release package:
     with ``MTCSender_setTime``: a real jump every node sees, during a pass.
     With several pairs the n-th GO uses pair[n mod len], counted like the
     phase sweep.
+
+1amfwm7mmq0 (cuems-RELATIONS Plans/2026-12-04-engine-jack-client-lock-
+1amfwm7mmq0.md, AC6 c):
+
+``CUEMS_TEST_JACK_STALL_MS=<ms>:<trigger path>`` (node)
+    once <trigger path> exists, the next JACK connect of the node removes it
+    and holds the JACK client <ms> before calling libjack: a stand-in for a
+    libjack call that does not return, so a rig can run a real STOP behind
+    it. The path must be in a directory the engine's user can write.
 """
 
 import os
@@ -63,6 +72,7 @@ KNOB_NAMES = (
     "CUEMS_TEST_HOLD_COMMAND_LOCK_MS",
     "CUEMS_TEST_CANCEL_AT",
     "CUEMS_TEST_MTC_JUMP",
+    "CUEMS_TEST_JACK_STALL_MS",
 )
 FRAME_MS = 40.0  # CUEMS MTC is always 25 fps
 CANCEL_ACTIONS = (
@@ -241,6 +251,33 @@ def mtc_jump_next() -> tuple[float, float, int, int] | None:
         _counts["__mtc_jump__"] = n + 1
     k = n % len(pairs)
     return pairs[k][0], pairs[k][1], k + 1, len(pairs)
+
+
+def jack_stall_s() -> float | None:
+    """Seconds the next JACK connect holds the client, once the trigger file
+    exists (consumed here), or None. One WARNING per stall."""
+    raw = _get("CUEMS_TEST_JACK_STALL_MS")
+    if raw is None:
+        return None
+    ms, _, path = raw.partition(":")
+    try:
+        stall_ms = float(ms)
+    except ValueError:
+        stall_ms = -1.0
+    if stall_ms < 0 or not path:
+        Logger.warning(f"TEST KNOB: CUEMS_TEST_JACK_STALL_MS={raw!r} ignored")
+        return None
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        Logger.warning(
+            f"TEST KNOB: CUEMS_TEST_JACK_STALL_MS: cannot remove {path}: {e}"
+        )
+        return None
+    Logger.warning(f"TEST KNOB: this JACK connect holds the client {stall_ms:.0f} ms")
+    return stall_ms / 1000.0
 
 
 def reset_for_tests() -> None:

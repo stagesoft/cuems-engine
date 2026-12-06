@@ -408,6 +408,17 @@ class AudioMixer(Player):
                     f"/{port_attempts})"
                 )
                 break
+            if self.conn_man.busy():
+                # 1amfwm7mmq0: the query gave up waiting for the JACK client
+                # (another call holds it, stuck). Polling would only repeat
+                # that, ~15 s per cue, and a STOP re-arming its cues behind it
+                # took ~105 s. The JACK manager has logged the ERROR naming
+                # the stuck call; the caller logs this cue as SILENT.
+                Logger.warning(
+                    f"JACK client busy: not waiting for {channel_0_output} "
+                    f"(waited {monotonic() - wait_started:.3f}s)"
+                )
+                return False
             if should_abort is not None and should_abort():
                 # WARNING, not ERROR: after a STOP or a load this is the
                 # expected end of an arm that was in flight. A crash lands
@@ -601,22 +612,28 @@ class AudioMixer(Player):
         connected one by one (869fbyjzx).
 
         Each stray is re-checked just before its disconnect: one already gone
-        (a stale diff, a re-arm wiring the same player) is skipped, because a
-        failed disconnect resets the SHARED JACK client under any arm wiring
-        at the same moment (JackConnectionManager.disconnect_by_name).
+        (a stale diff, a re-arm wiring the same player) is skipped. A
+        disconnect of an edge that is not there is done without a call
+        (JackConnectionManager.disconnect_by_name, 1amfwm7mmq0), and a failed
+        one resets the shared JACK client only under its lock.
 
         Returns (connected_ok, strays_left): whether every missing edge got
-        connected, and the strays whose disconnect failed.
+        connected, and the strays whose disconnect failed (or that could not
+        be checked: the JACK client was busy).
         """
         strays_left = []
         for src, dst in stray:
             if not self.conn_man.is_connected(src, dst):
+                # A query that gave up on a busy JACK client (1amfwm7mmq0) is
+                # no answer: the stray may still be there.
+                if self.conn_man.busy():
+                    strays_left.append((src, dst))
                 continue
             if not self.conn_man.disconnect_by_name(src, dst):
                 # Another thread (a re-arm wiring the same player) may have
                 # removed it between our check and our disconnect: then it is
-                # gone, not a survivor.
-                if self.conn_man.is_connected(src, dst):
+                # gone, not a survivor. Unless the re-check could not ask.
+                if self.conn_man.is_connected(src, dst) or self.conn_man.busy():
                     strays_left.append((src, dst))
         connected_ok = True
         for src, dst in missing:
