@@ -398,6 +398,14 @@ def _audio_ports_ok_at_go(cue, selfgate: bool = False) -> bool:
         # port-wait loop before failing; abort fast instead.
         channel_0 = f"{player_name}:outport 0"
         if not mixer.conn_man.port_exists(channel_0):
+            if mixer.conn_man.busy():
+                # 1amfwm7mmq0: the query gave up on a busy JACK client; that
+                # is no sign the player died. Its wiring was checked at arm.
+                Logger.warning(
+                    f"Audio cue {cue.id}: JACK client busy at GO; its ports "
+                    "and wiring are not checked"
+                )
+                return True
             Logger.error(
                 f"Audio cue {cue.id}: player JACK ports missing at GO "
                 f"({channel_0}); subprocess likely crashed between arm "
