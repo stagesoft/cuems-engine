@@ -870,3 +870,45 @@ class TestChangeReview:
         assert any(
             c[0] == "warning" and "taking over" in str(c) for c in logger.method_calls
         )
+
+    def test_u_a_stop_during_the_chain_undoes_the_restore_and_says_so(self):
+        """test3 AC5 a (2026-12-10): the walk published A, then a STOP came
+        while it armed A's chain. The STOP released A, yet the walk returned
+        later and logged "Restored A". The line must say the restore was
+        undone, never that A is restored."""
+        players = Players()
+        logger = MagicMock()
+        ch = _handler()
+        a, b = _cue("A"), _cue("B", post_go="pause")
+        root = _list(a, b)
+        with _Ctx(_patches(players, logger)):
+            _load(ch, root)
+            players.gates[a.id] = Event()
+            players.gates[b.id] = Event()
+            ch.disarm(a, reason="cue_end")
+            _until(
+                lambda: players.arms_of(a, restore_only=True),
+                what="the worker arms A",
+            )
+            ch.disarm(b, reason="cue_end")  # unloaded when A's chain reaches it
+            players.gates[a.id].set()
+            _until(
+                lambda: players.arms_of(b, restore_only=True),
+                what="the walk published A and arms B",
+            )
+            assert a.loaded
+            ch.disarm_all(reason="stop")
+            players.gates[b.id].set()
+            _until(
+                lambda: any(
+                    m.startswith("Restored ") or "undone" in m
+                    for m in _messages(logger)
+                ),
+                what="the walk returned",
+            )
+            assert not a.loaded and not b.loaded
+        msgs = _messages(logger)
+        assert not [m for m in msgs if m.startswith("Restored ")], msgs
+        assert any(
+            m.startswith(f"Restore of ActionCue {a.id} undone") for m in msgs
+        ), msgs
