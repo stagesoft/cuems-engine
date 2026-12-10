@@ -1494,9 +1494,11 @@ class CueHandler:
         Returns True if it disarmed; False if the cue was not loaded, or if
         another thread held the cue's claim for longer than
         _ARM_WAIT_TIMEOUT_S (the cue then stays armed, with a WARNING). See
-        _release_cue (1amfwm7mn29).
+        _release_cue (1amfwm7mn29). Inside disarm_all's loop it takes over a
+        claim that never frees instead (see _release_cue's take_over).
         """
-        return self._release_cue(cue, reason)
+        take_over = bool(getattr(self._teardown_local(), "active", False))
+        return self._release_cue(cue, reason, take_over=take_over)
 
     # Disarm reasons after which a member of the restore set is armed again
     # in the background (1amfwm7mn29, D2): the two that disarm while the
@@ -1510,6 +1512,7 @@ class CueHandler:
         guard: Callable[[], bool] | None = None,
         cancel_start: bool | None = None,
         announce: bool = False,
+        take_over: bool = False,
     ) -> bool:
         """The one place a published cue is unpublished and released
         (1amfwm7mn29). The caller must NOT hold self._lock.
@@ -1532,7 +1535,17 @@ class CueHandler:
         old teardown never removes the player of a new arm. If another thread
         holds the claim (an arm between its publish and its finally), this
         waits outside the lock, up to _ARM_WAIT_TIMEOUT_S, and looks again;
-        on a timeout it returns False and leaves the cue armed.
+        on a timeout it returns False and leaves the cue armed. If the cue
+        was armed again while it waited (a STOP or a load moved the epoch, or
+        a new arm restamped `_armed_at`), it returns False and leaves that new
+        arm alone.
+
+        `take_over` (disarm_all only, the bulk teardown of a STOP, a load, an
+        unload or a shutdown): after a claim timeout this thread replaces the
+        stuck claim with its own release claim and releases the cue anyway.
+        The cue is already out of the armed list there, so leaving it loaded
+        would leave it untracked with a killed player; holding a claim keeps
+        any new arm of the id waiting for this release.
         """
         if cancel_start is None:
             cancel_start = reason != "cue_end"
@@ -1541,8 +1554,11 @@ class CueHandler:
             or self._visible_at_target(cue) is not None
         )
         wait_deadline = None
+        seen = None  # (epoch, _armed_at) when this call first had to wait
+        steal = None  # the stuck claim take_over replaces
         while True:
             claim = pending = record = None
+            rearmed = taken = False
             with self._lock:
                 if guard is not None and not guard():
                     return False
@@ -1561,10 +1577,16 @@ class CueHandler:
                     return False
                 registry = self._arming_registry()
                 in_flight = registry.get(cue.id)
-                if in_flight is not None:
+                stamp = (self._disarm_epoch, getattr(cue, "_armed_at", None))
+                if seen is not None and stamp != seen:
+                    rearmed = True
+                elif in_flight is not None and in_flight is not steal:
+                    if seen is None:
+                        seen = stamp
                     pending = in_flight
                     pending.waiters += 1
                 else:
+                    taken = in_flight is not None
                     claim = _ArmClaim(
                         holder=current_thread().name,
                         started=monotonic(),
@@ -1580,6 +1602,18 @@ class CueHandler:
                         and self._standing_map().get(cue.id) is cue
                     ):
                         record = (cue, self._disarm_epoch, self._standing_gen, reason)
+            if rearmed:
+                Logger.info(
+                    f"Not disarming {type(cue).__name__} {cue.id} ({reason}): "
+                    "it was armed again while this disarm waited"
+                )
+                return False
+            if taken:
+                Logger.warning(
+                    f"Disarming {type(cue).__name__} {cue.id} ({reason}) after "
+                    f"taking over the claim held by {steal.holder} for "
+                    f"{monotonic() - steal.started:.1f}s"
+                )
             if claim is not None:
                 break
             if wait_deadline is None:
@@ -1589,6 +1623,9 @@ class CueHandler:
             with self._lock:
                 pending.waiters -= 1
             if not woke:
+                if take_over:
+                    steal = pending
+                    continue
                 Logger.warning(
                     f"Not disarming {type(cue).__name__} {cue.id} ({reason}): "
                     f"its claim is held by {pending.holder} for "
@@ -2014,8 +2051,24 @@ class CueHandler:
             self._standing_gen = self._standing_gen + 1
             epoch_now = self._disarm_epoch
         self._restore_purge(epoch_now)
-        for cue in cues_snapshot:
-            self.disarm(cue, reason=reason)
+        # take_over (1amfwm7mn29): these cues are out of the armed list
+        # already; one whose claim never frees must still be released. Set
+        # for this thread's loop only; disarm() stays the per-cue call.
+        teardown = self._teardown_local()
+        teardown.active = True
+        try:
+            for cue in cues_snapshot:
+                self.disarm(cue, reason=reason)
+        finally:
+            teardown.active = False
+
+    def _teardown_local(self):
+        """Thread-local flag: this thread is inside disarm_all's loop. Lazy,
+        as _arming_registry."""
+        tls = self.__dict__.get("_teardown_tls")
+        if tls is None:
+            tls = self.__dict__.setdefault("_teardown_tls", local())
+        return tls
 
     # ---------------------------
     # Restore after a disarm (1amfwm7mn29)
@@ -2182,7 +2235,6 @@ class CueHandler:
         without self._lock."""
         cue, epoch, _gen, why = record
         state = self._restore_state()
-        start = None
         with state["cv"]:
             if state["stop"]:
                 return
@@ -2195,10 +2247,13 @@ class CueHandler:
             pending = len(state["queue"])
             worker = state["thread"]
             if worker is None or not worker.is_alive():
-                start = Thread(target=self._restore_loop, name="Restore", daemon=True)
-                state["thread"] = start
-        if start is not None:
-            start.start()
+                # Started under the lock: a put in between must find it alive
+                # (a stored but unstarted thread is not, and a second worker
+                # would run arms in parallel). The new thread blocks on this
+                # lock until it is released.
+                worker = Thread(target=self._restore_loop, name="Restore", daemon=True)
+                state["thread"] = worker
+                worker.start()
         if queued:
             Logger.info(
                 f"Restore queued: {type(cue).__name__} {cue.id} after {why} "

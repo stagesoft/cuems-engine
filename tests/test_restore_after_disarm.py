@@ -784,3 +784,89 @@ class TestSet:
             _load(ch, root)
             assert b.loaded, "precondition: the lookahead armed B"
             assert _standing(ch) >= {a.id, b.id} | self._armed_ids(players)
+
+
+# --------------------------------------------------------------------------
+# r, s, t: the change review of 5d472b5 (external, 2026-12-10), findings 1-3
+# --------------------------------------------------------------------------
+
+
+class TestChangeReview:
+    def test_r_concurrent_puts_start_one_worker(self):
+        """Two puts while the first worker is still starting: one worker.
+        Its start is slowed down so the second put lands in that gap."""
+        import threading
+
+        created = []
+
+        class SlowStart(threading.Thread):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                created.append(self)
+
+            def start(self):
+                time.sleep(0.2)
+                super().start()
+
+        players = Players()
+        ch = _handler()
+        a, b = _cue("A", post_go="pause"), _cue("B", post_go="pause")
+        with (
+            _Ctx(_patches(players)),
+            patch("cuemsengine.cues.CueHandler.Thread", SlowStart),
+        ):
+            epoch = ch._disarm_epoch
+            t1 = _spawn(ch._restore_put, (a, epoch, 0, "cue_end"))
+            time.sleep(0.05)
+            t2 = _spawn(ch._restore_put, (b, epoch, 0, "cue_end"))
+            t1["thread"].join(2)
+            t2["thread"].join(2)
+        assert len([t for t in created if t.name == "Restore"]) == 1
+
+    def test_s_a_disarm_that_waited_spares_a_cue_armed_again_meanwhile(self):
+        """The disarm waits on a claim; meanwhile a STOP moves the epoch and
+        arms the cue again. Waking, it must leave that new arm alone."""
+        players = Players()
+        ch = _handler()
+        b = _cue("B", post_go="pause")
+        root = _list(b)
+        with _Ctx(_patches(players)):
+            _load(ch, root)
+            serial = players.live[b.id]
+            stuck = _ArmClaim(holder="publishing", started=time.monotonic())
+            with ch._lock:
+                ch._arming_registry()[b.id] = stuck
+            t = _spawn(ch.disarm, b, reason="cue_end")
+            _until(lambda: stuck.waiters == 1, what="the disarm waits")
+            with ch._lock:  # a STOP and its re-arm, while the disarm sleeps
+                ch._disarm_epoch = ch._disarm_epoch + 1
+                b._armed_at = time.monotonic()
+                ch._arming_registry().pop(b.id)
+            stuck.event.set()
+            t["thread"].join(2)
+        assert t["result"] is False
+        assert b.loaded and players.live.get(b.id) == serial
+
+    def test_t_disarm_all_releases_a_cue_whose_claim_never_frees(self):
+        """disarm_all has already taken the cue out of the armed list: after
+        the claim wait times out it takes the claim over and releases the
+        cue, instead of leaving it loaded and untracked."""
+        players = Players()
+        logger = MagicMock()
+        ch = _handler()
+        b = _cue("B", post_go="pause")
+        root = _list(b)
+        with _Ctx(_patches(players, logger)):
+            _load(ch, root)
+            ch._ARM_WAIT_TIMEOUT_S = 0.2
+            stuck = _ArmClaim(holder="stuck", started=time.monotonic())
+            with ch._lock:
+                ch._arming_registry()[b.id] = stuck
+            ch.disarm_all(reason="stop")
+            assert not b.loaded and b.id not in players.live
+            with ch._lock:
+                assert ch._arming_registry().get(b.id) is None
+            assert ch.arm(b, True) and b.loaded  # a new arm is not blocked
+        assert any(
+            c[0] == "warning" and "taking over" in str(c) for c in logger.method_calls
+        )
