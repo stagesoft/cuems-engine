@@ -522,7 +522,9 @@ class TestClaim:
             finally:
                 with ch._lock:
                     ch._arming_registry().pop(b.id, None)
-        assert any(c[0] == "warning" and b.id in str(c) for c in logger.method_calls)
+        assert any(
+            c[0] == "warning" and str(b.id) in str(c) for c in logger.method_calls
+        )
 
 
 # --------------------------------------------------------------------------
@@ -699,7 +701,9 @@ class TestSet:
             ch.arm(b, True)
             ch.disarm(b, reason="cue_end")
             _never(_restored(b))
-        assert any(c[0] == "warning" and b.id in str(c) for c in logger.method_calls)
+        assert any(
+            c[0] == "warning" and str(b.id) in str(c) for c in logger.method_calls
+        )
 
     def _armed_ids(self, players):
         return {i for i, _t in players.arms}

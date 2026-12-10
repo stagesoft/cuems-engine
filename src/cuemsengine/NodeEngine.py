@@ -537,6 +537,7 @@ class NodeEngine(BaseEngine):
     def stop_node_engine(self):
         """Stop the NodeEngine elements"""
         CUE_HANDLER.disarm_all(reason="shutdown")
+        CUE_HANDLER.stop_restore_worker()
         self.stop_video_devs()
 
     def stop_video_devs(self):
@@ -2315,6 +2316,9 @@ class NodeEngine(BaseEngine):
             self.next_cue_pointer = first_enabled
 
         Logger.info(f"Script {self.script.name} loaded and ready to be played")
+        # 1amfwm7mn29: what this load / STOP armed, by position, is what comes
+        # back armed after a cue_end or a stop action disarms it.
+        CUE_HANDLER.mark_standing(self.script.cuelist, reason)
         # Measurement only: what the load / STOP re-arm left armed.
         CUE_HANDLER.log_armed_inventory(reason)
 
