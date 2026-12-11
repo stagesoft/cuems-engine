@@ -2348,30 +2348,26 @@ class CueHandler:
         # cue it did not arm).
         # The lines are written when the whole walk returns, which can be after
         # a STOP or a load released what it published (test3 AC5 a, 12-10: a
-        # "Restored" line 0.4-0.7 s after the STOP that undid it). Each line
-        # is decided under the lock, by the epoch and the cue's own state.
-        with self._lock:
-            epoch_now = self._disarm_epoch
-            still = {
-                id(done): bool(getattr(done, "loaded", False)) for done in walk.armed
-            }
+        # "Restored" line 0.4-0.7 s after the STOP that undid it). Each cue is
+        # checked and its line written in ONE lock section: a STOP moves the
+        # epoch under the same lock, so it cannot land between the two.
         for done in walk.armed:
             how = "queued" if done is cue else f"chain of {cue.id}"
             name = f"{type(done).__name__} {done.id}"
-            if epoch != epoch_now:
-                Logger.info(
-                    f"Restore of {name} undone: a STOP or a load happened after "
-                    f"it was armed ({how})"
-                )
-                continue
-            if not still[id(done)]:
-                Logger.info(
-                    f"Restore of {name} undone: released again before the "
-                    f"restore ended ({how})"
-                )
-                continue
-            took = getattr(done, "_armed_at", started) - started
-            Logger.info(f"Restored {name} in {took:.3f} s ({how})")
+            with self._lock:
+                if epoch != self._disarm_epoch:
+                    Logger.info(
+                        f"Restore of {name} undone: a STOP or a load happened "
+                        f"after it was armed ({how})"
+                    )
+                elif not getattr(done, "loaded", False):
+                    Logger.info(
+                        f"Restore of {name} undone: released again before the "
+                        f"restore ended ({how})"
+                    )
+                else:
+                    took = getattr(done, "_armed_at", started) - started
+                    Logger.info(f"Restored {name} in {took:.3f} s ({how})")
         if not any(done is cue for done in walk.armed) and not getattr(
             cue, "loaded", False
         ):

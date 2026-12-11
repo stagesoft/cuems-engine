@@ -912,3 +912,102 @@ class TestChangeReview:
         assert any(
             m.startswith(f"Restore of ActionCue {a.id} undone") for m in msgs
         ), msgs
+
+    def test_v_a_stop_between_the_check_and_the_line_waits_for_it(self):
+        """Review of b91dcd6: the epoch and the loaded flags were read under
+        the lock, but the lines were written after it was released, so a STOP
+        in between still got "Restored" for a cue it had just released. A STOP
+        is started from inside the first Restored line, the only place where
+        that gap can be hit every time: at each Restored line the epoch must not
+        have moved and the cue must still be loaded. Which thread has the lock
+        next is free: B's line is then either Restored or undone, both true."""
+        players = Players()
+        logger = MagicMock()
+        ch = _handler()
+        a, b = _cue("A"), _cue("B", post_go="pause")
+        root = _list(a, b)
+        at_line = []  # (cue id, epoch moved?, cue loaded?) at each Restored line
+        stop = {}
+
+        def info(msg, *args, **kwargs):
+            if not str(msg).startswith("Restored "):
+                return
+            if not stop:
+                stop.update(_spawn(ch.disarm_all, reason="stop"))
+                # Long enough for a STOP that the lock does not hold back.
+                time.sleep(0.2)
+            cue = a if str(msg).split()[2] == str(a.id) else b
+            at_line.append((cue.id, ch._disarm_epoch != epoch, cue.loaded))
+
+        with _Ctx(_patches(players, logger)):
+            _load(ch, root)
+            epoch = ch._disarm_epoch
+            # B unloaded first and held, so that one walk publishes both.
+            players.gates[a.id] = Event()
+            ch.disarm(a, reason="cue_end")
+            _until(
+                lambda: players.arms_of(a, restore_only=True),
+                what="the worker arms A",
+            )
+            ch.disarm(b, reason="cue_end")
+            logger.info.side_effect = info
+            players.gates[a.id].set()
+            _until(lambda: stop, what="a Restored line")
+            stop["thread"].join(5.0)
+            assert not stop["thread"].is_alive(), "the STOP never finished"
+            _until(
+                lambda: sum(
+                    m.startswith("Restored ") or "undone" in m
+                    for m in _messages(logger)
+                )
+                >= 2,
+                what="one line per cue of the walk",
+            )
+        assert at_line and all(
+            not moved and loaded for _id, moved, loaded in at_line
+        ), at_line
+        assert not a.loaded and not b.loaded
+
+    def test_w_a_cue_released_again_before_the_walk_returns_says_so(self):
+        """No STOP here: A, published by the walk, is released for another
+        reason while its chain is still arming. The epoch is the same, so only
+        the cue's own state can tell; B, still armed, is Restored."""
+        players = Players()
+        logger = MagicMock()
+        ch = _handler()
+        a, b = _cue("A"), _cue("B", post_go="pause")
+        root = _list(a, b)
+        with _Ctx(_patches(players, logger)):
+            _load(ch, root)
+            players.gates[a.id] = Event()
+            players.gates[b.id] = Event()
+            ch.disarm(a, reason="cue_end")
+            _until(
+                lambda: players.arms_of(a, restore_only=True),
+                what="the worker arms A",
+            )
+            ch.disarm(b, reason="cue_end")
+            players.gates[a.id].set()
+            _until(
+                lambda: players.arms_of(b, restore_only=True),
+                what="the walk published A and arms B",
+            )
+            assert a.loaded
+            ch.disarm(a, reason="error")  # not a reason that restores
+            players.gates[b.id].set()
+            _until(
+                lambda: any(
+                    m.startswith(f"Restored ActionCue {b.id} ")
+                    for m in _messages(logger)
+                ),
+                what="the walk returned",
+            )
+            assert not a.loaded and b.loaded
+        msgs = _messages(logger)
+        assert not [
+            m for m in msgs if m.startswith(f"Restored ActionCue {a.id} ")
+        ], msgs
+        assert any(
+            m.startswith(f"Restore of ActionCue {a.id} undone: released again")
+            for m in msgs
+        ), msgs
