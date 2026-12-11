@@ -5,10 +5,11 @@
 
 from __future__ import annotations
 
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
-from threading import Event, Lock, Thread, current_thread, local
+from threading import Condition, Event, Lock, Thread, current_thread, local
 from time import monotonic, sleep
 from typing import Callable
 
@@ -50,12 +51,18 @@ class _ArmWalk:
     epoch: the STOP/load epoch (CueHandler._disarm_epoch) in which the walk
     was REQUESTED, captured by whoever spawned it. Every arm the walk makes,
     recursion included, belongs to that epoch: see CueHandler.arm().
+
+    admit: set only by the Restore worker (1amfwm7mn29). arm() recurses into a
+    post_go='go' successor or an ActionCue target only if it says yes, so a
+    restore stays inside the restore set. Last field: _arm_ahead builds this
+    class positionally.
     """
 
     skip_types: tuple[type, ...] = ()
     should_continue: Callable[[], bool] | None = None
     armed: list = field(default_factory=list)
     epoch: int | None = None
+    admit: Callable[[Cue], bool] | None = None
 
 
 @dataclass
@@ -64,13 +71,16 @@ class _ArmClaim:
 
     `event` wakes the threads waiting for it; `holder` / `started` exist so a
     timed-out wait can say who held the cue and for how long; `waiters`
-    counts the threads parked on it.
+    counts the threads parked on it. `kind` is "arm", or "release" while a
+    disarm gives back the cue's player and layers (1amfwm7mn29): an arm of
+    that id waits for it, so an old teardown never removes a new player.
     """
 
     event: Event = field(default_factory=Event)
     holder: str = ""
     started: float = 0.0
     waiters: int = 0
+    kind: str = "arm"
 
 
 @dataclass
@@ -1307,6 +1317,8 @@ class CueHandler:
         # Through a disabled cue, as the lookahead does (1amfwm7jnqf §1): it
         # keeps its place in the chain; it is never armed itself.
         nxt = self._next_enabled_in_chain(cue) if cue.post_go == "go" else None
+        if nxt is not None and not self._walk_admits(walk, nxt):
+            nxt = None
         if nxt is not None:
             if walk is not None:
                 self.arm(nxt, init, walk=walk, epoch=epoch)
@@ -1319,13 +1331,28 @@ class CueHandler:
         # FadeCue
         # expects target_cue already armed before reading its OSC cache).
         if isinstance(cue, ActionCue) and cue._action_target_object:
-            if cue.action_type in ("play", "fade_action"):
+            if cue.action_type in (
+                "play",
+                "fade_action",
+            ) and self._walk_admits(walk, cue._action_target_object):
                 if walk is not None:
                     self.arm(cue._action_target_object, init, walk=walk, epoch=epoch)
                 else:
                     self.arm(cue._action_target_object, init, epoch=epoch)
 
         return True
+
+    @staticmethod
+    def _walk_admits(walk: _ArmWalk | None, cue: Cue) -> bool:
+        """arm()'s recursion follows `cue` unless the walk's admit says no
+        (only the Restore worker sets one: the restore set's bound)."""
+        if walk is None or walk.admit is None or walk.admit(cue):
+            return True
+        Logger.debug(
+            f"Restore: not following {type(cue).__name__} {cue.id}: outside "
+            "the restore set"
+        )
+        return False
 
     @staticmethod
     def _next_enabled_in_chain(cue: Cue) -> Cue | None:
@@ -1407,14 +1434,33 @@ class CueHandler:
                 f"before this call looked; no wait"
             )
 
-    def describe_arm_in_flight(self, cue: Cue) -> str | None:
-        """Who is arming this cue right now and for how long, as text for a
-        log line; None when no arm of it is in flight."""
+    def arm_in_flight(self, cue: Cue) -> tuple[str, str] | None:
+        """(kind, text) of the claim on this cue id: kind "arm" or "release"
+        (a disarm still giving back its player), text who holds it and for
+        how long; None when nothing holds it."""
         with self._lock:
             claim = self._arming_registry().get(cue.id)
         if claim is None:
             return None
-        return f"held by {claim.holder} for {monotonic() - claim.started:.1f}s"
+        return (
+            getattr(claim, "kind", "arm"),
+            f"held by {claim.holder} for {monotonic() - claim.started:.1f}s",
+        )
+
+    def _claim_kind(self, cue: Cue) -> str | None:
+        """The kind of the claim on this cue id ("arm" or "release"), or
+        None."""
+        found = self.arm_in_flight(cue)
+        return None if found is None else found[0]
+
+    def describe_arm_in_flight(self, cue: Cue) -> str | None:
+        """Who is arming (or releasing) this cue right now and for how long,
+        as text for a log line; None when nothing holds it."""
+        found = self.arm_in_flight(cue)
+        if found is None:
+            return None
+        kind, text = found
+        return f"{text}, being released" if kind == "release" else text
 
     def _release_unpublished(self, cue: Cue, reason: str) -> None:
         """Give back what an arm built for a cue it is not going to publish.
@@ -1433,7 +1479,7 @@ class CueHandler:
             )
 
     def disarm(self, cue: Cue, reason: str = "unspecified") -> bool:
-        """Disarms a cue by removing it from the armed_cues list.
+        """Disarms a cue: unpublishes it and releases its player and layers.
 
         ``reason`` names why (``cue_end``, ``stop_action``, ``disabled``,
         ``project_changed``, ``load``, ``ready_script``, ``shutdown``) and is
@@ -1444,27 +1490,157 @@ class CueHandler:
         (869feynrj §4.3 "any disarm", D12), so a disarm of a playing cue fades
         instead of clicking; the disconnect waits for the fade
         (PlayerHandler). Not at a natural end (``cue_end``): the pass is over.
+
+        Returns True if it disarmed; False if the cue was not loaded, or if
+        another thread held the cue's claim for longer than
+        _ARM_WAIT_TIMEOUT_S (the cue then stays armed, with a WARNING). See
+        _release_cue (1amfwm7mn29). Inside disarm_all's loop it takes over a
+        claim that never frees instead (see _release_cue's take_over).
         """
-        if reason != "cue_end" and (
+        take_over = bool(getattr(self._teardown_local(), "active", False))
+        return self._release_cue(cue, reason, take_over=take_over)
+
+    # Disarm reasons after which a member of the restore set is armed again
+    # in the background (1amfwm7mn29, D2): the two that disarm while the
+    # project stays loaded and nothing else re-arms the cue.
+    _RESTORE_REASONS = ("cue_end", "stop_action")
+
+    def _release_cue(
+        self,
+        cue: Cue,
+        reason: str,
+        guard: Callable[[], bool] | None = None,
+        cancel_start: bool | None = None,
+        announce: bool = False,
+        take_over: bool = False,
+    ) -> bool:
+        """The one place a published cue is unpublished and released
+        (1amfwm7mn29). The caller must NOT hold self._lock.
+
+        1. One lock section: `guard` (a predicate run under the lock; False ->
+           nothing is done), the /cancelstart of a selfgate or visible_at
+           player (`cancel_start`, default: every reason but cue_end, as
+           disarm() always did), then, if the cue is loaded and no other
+           thread holds its claim: the cue's claim with kind "release",
+           loaded = False, out of the armed list (inline: remove_armed_cue
+           takes this same lock), and, for a restore reason and a member of
+           the restore set, a restore record stamped with the STOP/load epoch
+           and the set's generation.
+        2. Outside the lock, under the claim: the player and layer release.
+        3. A finally: the claim freed; then, if the release went through, the
+           record is queued for the Restore worker.
+
+        Holding the claim to the end of the release makes any arm of this
+        cue id (a restore, its recursion, the dispatch) wait for it, so an
+        old teardown never removes the player of a new arm. If another thread
+        holds the claim (an arm between its publish and its finally), this
+        waits outside the lock, up to _ARM_WAIT_TIMEOUT_S, and looks again;
+        on a timeout it returns False and leaves the cue armed. If the cue
+        was armed again while it waited (a STOP or a load moved the epoch, or
+        a new arm restamped `_armed_at`), it returns False and leaves that new
+        arm alone.
+
+        `take_over` (disarm_all only, the bulk teardown of a STOP, a load, an
+        unload or a shutdown): after a claim timeout this thread replaces the
+        stuck claim with its own release claim and releases the cue anyway.
+        The cue is already out of the armed list there, so leaving it loaded
+        would leave it untracked with a killed player; holding a claim keeps
+        any new arm of the id waiting for this release.
+        """
+        if cancel_start is None:
+            cancel_start = reason != "cue_end"
+        wants_cancel = cancel_start and (
             self._selfgate_target(cue)[0] is not None
             or self._visible_at_target(cue) is not None
-        ):
+        )
+        wait_deadline = None
+        seen = None  # (epoch, _armed_at) when this call first had to wait
+        steal = None  # the stuck claim take_over replaces
+        while True:
+            claim = pending = record = None
+            rearmed = taken = False
             with self._lock:
-                self.cancel_start_locked(
-                    cue,
-                    (
-                        "stop_of_playing"
-                        if getattr(cue, "_revealed", False)
-                        else "cancel"
-                    ),
+                if guard is not None and not guard():
+                    return False
+                if wants_cancel:
+                    self.cancel_start_locked(
+                        cue,
+                        (
+                            "stop_of_playing"
+                            if getattr(cue, "_revealed", False)
+                            else "cancel"
+                        ),
+                    )
+                    wants_cancel = False
+                cue._playing = False
+                if not getattr(cue, "loaded", False):
+                    return False
+                registry = self._arming_registry()
+                in_flight = registry.get(cue.id)
+                stamp = (self._disarm_epoch, getattr(cue, "_armed_at", None))
+                if seen is not None and stamp != seen:
+                    rearmed = True
+                elif in_flight is not None and in_flight is not steal:
+                    if seen is None:
+                        seen = stamp
+                    pending = in_flight
+                    pending.waiters += 1
+                else:
+                    taken = in_flight is not None
+                    claim = _ArmClaim(
+                        holder=current_thread().name,
+                        started=monotonic(),
+                        kind="release",
+                    )
+                    registry[cue.id] = claim
+                    cue.loaded = False
+                    if cue.id in self._armed_cues_set:
+                        self._armed_cues.remove(cue)
+                        self._armed_cues_set.discard(cue.id)
+                    if (
+                        reason in self._RESTORE_REASONS
+                        and self._standing_map().get(cue.id) is cue
+                    ):
+                        record = (cue, self._disarm_epoch, self._standing_gen, reason)
+            if rearmed:
+                Logger.info(
+                    f"Not disarming {type(cue).__name__} {cue.id} ({reason}): "
+                    "it was armed again while this disarm waited"
                 )
-        cue._playing = False
-        if hasattr(cue, "loaded") and cue.loaded:
-            self.remove_armed_cue(cue)
-            cue.loaded = False
+                return False
+            if taken:
+                Logger.warning(
+                    f"Disarming {type(cue).__name__} {cue.id} ({reason}) after "
+                    f"taking over the claim held by {steal.holder} for "
+                    f"{monotonic() - steal.started:.1f}s"
+                )
+            if claim is not None:
+                break
+            if wait_deadline is None:
+                wait_deadline = monotonic() + self._ARM_WAIT_TIMEOUT_S
+            remaining = wait_deadline - monotonic()
+            woke = remaining > 0 and pending.event.wait(timeout=remaining)
+            with self._lock:
+                pending.waiters -= 1
+            if not woke:
+                if take_over:
+                    steal = pending
+                    continue
+                Logger.warning(
+                    f"Not disarming {type(cue).__name__} {cue.id} ({reason}): "
+                    f"its claim is held by {pending.holder} for "
+                    f"{monotonic() - pending.started:.1f}s; it stays armed"
+                )
+                return False
+
+        released = False
+        try:
+            if announce:
+                Logger.info(f"Disarming cue {cue.id} ({reason})")
             armed_at = getattr(cue, "_armed_at", None)
             if (
-                armed_at is not None
+                not announce
+                and armed_at is not None
                 and not getattr(cue, "_ever_played", False)
                 and reason != "cue_end"
                 and not isinstance(cue, CueList)
@@ -1484,11 +1660,19 @@ class CueHandler:
                 self.communications_thread.remove_cue(cue.id, timeout=0.1)
             except Exception:
                 pass
-
             self._release_cue_resources(cue, reason)
-            return True
-
-        return False
+            released = True
+        finally:
+            with self._lock:
+                registry = self._arming_registry()
+                if registry.get(cue.id) is claim:
+                    del registry[cue.id]
+            claim.event.set()
+            # Only after a release that went through: restoring a cue whose
+            # old player may still be there would build a second one.
+            if record is not None and released:
+                self._restore_put(record)
+        return True
 
     def _release_cue_resources(
         self, cue: Cue, reason: str, what: str = "Disarmed"
@@ -1860,8 +2044,366 @@ class CueHandler:
             cues_snapshot = list(self._armed_cues)
             self._armed_cues = []
             self._armed_cues_set.clear()
-        for cue in cues_snapshot:
-            self.disarm(cue, reason=reason)
+            # 1amfwm7mn29: the restore set belongs to the load or STOP that
+            # made it; the next ready_script makes a new one (unload, project
+            # change and shutdown leave it empty).
+            self.__dict__["_standing"] = {}
+            self._standing_gen = self._standing_gen + 1
+            epoch_now = self._disarm_epoch
+        self._restore_purge(epoch_now)
+        # take_over (1amfwm7mn29): these cues are out of the armed list
+        # already; one whose claim never frees must still be released. Set
+        # for this thread's loop only; disarm() stays the per-cue call.
+        teardown = self._teardown_local()
+        teardown.active = True
+        try:
+            for cue in cues_snapshot:
+                self.disarm(cue, reason=reason)
+        finally:
+            teardown.active = False
+
+    def _teardown_local(self):
+        """Thread-local flag: this thread is inside disarm_all's loop. Lazy,
+        as _arming_registry."""
+        tls = self.__dict__.get("_teardown_tls")
+        if tls is None:
+            tls = self.__dict__.setdefault("_teardown_tls", local())
+        return tls
+
+    # ---------------------------
+    # Restore after a disarm (1amfwm7mn29)
+    # ---------------------------
+    # A cue disarmed at its end (cue_end) or by an ActionCue stop
+    # (stop_action) while the project stays loaded used to stay unarmed until
+    # its next GO armed it at dispatch, 7-8 AudioCues at once and ~2 s late
+    # (jaen 2026-12-04, -05). The restore set is what the last load or STOP
+    # armed, by position; a member disarmed for one of those two reasons is
+    # queued, and one Restore thread arms the queue one cue at a time.
+    # Only arms: STOP, load, unload and shutdown move the epoch, and arm()
+    # refuses or abandons whatever the worker still had for the old one.
+
+    # Class-level default, like the epochs: bumped (instance attribute) each
+    # time the set is replaced or emptied; a queued item carries the value it
+    # was queued under and is dropped once it has moved.
+    _standing_gen = 0
+
+    def _standing_map(self) -> dict:
+        """The restore set, cue id -> cue object. Call with self._lock held.
+        Lazy, as _arming_registry: handlers built with object.__new__."""
+        return self.__dict__.get("_standing") or {}
+
+    def standing_ids(self) -> set:
+        """The ids of the restore set (tests, journal)."""
+        with self._lock:
+            return set(self._standing_map())
+
+    def _in_standing(self, cue: Cue) -> bool:
+        """The Restore walk's admit: this very object is in the set."""
+        with self._lock:
+            return self._standing_map().get(cue.id) is cue
+
+    def mark_standing(self, cuelist: CueList, reason: str = "load") -> None:
+        """Record the restore set; the last step of every ready_script (load
+        and STOP).
+
+        The set is a dry run of the load's own walk (initial_cuelist_process
+        and arm()'s recursion) with every cue treated as enabled, plus every
+        cue the load and its lookahead really armed (case e: the lookahead's
+        reach depends on the real flags and durations). Nothing is built,
+        nothing is published. A member is armed again only if it is enabled
+        when the restore reaches it, so a disabled chain cue (jaen's
+        narrations) comes back whenever it is enabled.
+
+        Every enabled member the load left unloaded (an arm that failed or
+        timed out) is queued at once, so it is not left unarmed with
+        armed=yes until it has played once.
+        """
+        label = "STOP" if reason == "stop" else reason
+        members: dict = {}
+        try:
+            self._dry_run_load(cuelist, members, set())
+        except Exception as e:
+            Logger.error(f"Restore set after {label}: the walk failed: {e}")
+        with self._lock:
+            for cue in self._armed_cues:
+                members.setdefault(cue.id, cue)
+            self.__dict__["_standing"] = members
+            self._standing_gen = self._standing_gen + 1
+            gen = self._standing_gen
+            epoch = self._disarm_epoch
+            missing = [
+                c
+                for c in members.values()
+                if getattr(c, "_local", False)
+                and chain_pass.cue_enabled(c)
+                and not getattr(c, "loaded", False)
+            ]
+        disabled = sum(1 for c in members.values() if not chain_pass.cue_enabled(c))
+        Logger.info(
+            f"Restore set after {label}: {len(members)} cues ({disabled} "
+            f"disabled): {' '.join(sorted(str(i) for i in members))}"
+        )
+        if missing:
+            Logger.warning(
+                f"Restore set after {label}: {len(missing)} enabled member(s) "
+                f"not armed by the {label}, queued for a restore: "
+                + " ".join(str(c.id) for c in missing)
+            )
+            for cue in missing:
+                self._restore_put((cue, epoch, gen, label))
+
+    def _dry_run_load(self, cuelist, members: dict, seen_lists: set) -> None:
+        """initial_cuelist_process's walk with every cue enabled: the list
+        itself, its nested lists, then its first cue (and its first enabled
+        cue, where the real load starts) through arm()'s recursion."""
+        if cuelist is None or id(cuelist) in seen_lists:
+            return
+        seen_lists.add(id(cuelist))
+        contents = [
+            c for c in (getattr(cuelist, "contents", None) or []) if c is not None
+        ]
+        if not contents:
+            return
+        self._dry_run_arm(cuelist, members)
+        for item in contents:
+            if isinstance(item, CueList):
+                self._dry_run_load(item, members, seen_lists)
+        heads = [contents[0]]
+        first_enabled = next((c for c in contents if chain_pass.cue_enabled(c)), None)
+        if first_enabled is not None and first_enabled is not contents[0]:
+            heads.append(first_enabled)
+        for head in heads:
+            first_local = self._dry_first_local(head)
+            if first_local is not None:
+                self._dry_run_arm(first_local, members)
+
+    @staticmethod
+    def _dry_first_local(start: Cue | None) -> Cue | None:
+        """BaseEngine._first_local_enabled_in_go_chain with every cue
+        enabled: the first local cue along post_go='go' links."""
+        cue, seen = start, set()
+        while cue is not None and not getattr(cue, "_local", False):
+            if getattr(cue, "post_go", None) != "go" or id(cue) in seen:
+                return None
+            seen.add(id(cue))
+            cue = getattr(cue, "_target_object", None)
+        return cue
+
+    @staticmethod
+    def _dry_run_arm(start: Cue, members: dict) -> None:
+        """arm()'s recursion with every cue enabled: the post_go='go'
+        successor and a play / fade_action target; a non-local cue ends the
+        branch (arm() returns there without recursing); a cue already in the
+        set is not walked again (cycles)."""
+        stack = [start]
+        while stack:
+            cue = stack.pop()
+            if cue is None or not isinstance(cue, Cue) or cue.id in members:
+                continue
+            if not getattr(cue, "_local", False):
+                continue
+            members[cue.id] = cue
+            if getattr(cue, "post_go", None) == "go":
+                stack.append(getattr(cue, "_target_object", None))
+            if isinstance(cue, ActionCue) and getattr(cue, "action_type", None) in (
+                "play",
+                "fade_action",
+            ):
+                stack.append(getattr(cue, "_action_target_object", None))
+
+    def _restore_state(self) -> dict:
+        """The queue, its lock and the worker. Lazy. Its lock is the innermost
+        one: never held across arm() or while taking self._lock."""
+        state = self.__dict__.get("_restore")
+        if state is None:
+            lock = Lock()
+            state = self.__dict__.setdefault(
+                "_restore",
+                {
+                    "cv": Condition(lock),
+                    "queue": deque(),
+                    "keys": set(),
+                    "thread": None,
+                    "stop": False,
+                },
+            )
+        return state
+
+    def _restore_put(self, record: tuple) -> None:
+        """Queue (cue, epoch, set generation, why) unless the same cue is
+        already queued for the same epoch; start the worker if needed. Called
+        without self._lock."""
+        cue, epoch, _gen, why = record
+        state = self._restore_state()
+        with state["cv"]:
+            if state["stop"]:
+                return
+            key = (cue.id, epoch)
+            queued = key not in state["keys"]
+            if queued:
+                state["keys"].add(key)
+                state["queue"].append(record)
+                state["cv"].notify()
+            pending = len(state["queue"])
+            worker = state["thread"]
+            if worker is None or not worker.is_alive():
+                # Started under the lock: a put in between must find it alive
+                # (a stored but unstarted thread is not, and a second worker
+                # would run arms in parallel). The new thread blocks on this
+                # lock until it is released.
+                worker = Thread(target=self._restore_loop, name="Restore", daemon=True)
+                state["thread"] = worker
+                worker.start()
+        if queued:
+            Logger.info(
+                f"Restore queued: {type(cue).__name__} {cue.id} after {why} "
+                f"({pending} pending)"
+            )
+        else:
+            Logger.debug(f"Restore: {type(cue).__name__} {cue.id} is already queued")
+
+    def _restore_purge(self, epoch_now: int) -> None:
+        """Drop the queued items of an older epoch, one line each (a STOP, a
+        load, an unload or a shutdown)."""
+        state = self.__dict__.get("_restore")
+        if state is None:
+            return
+        with state["cv"]:
+            stale = [r for r in state["queue"] if r[1] != epoch_now]
+            if not stale:
+                return
+            keep = [r for r in state["queue"] if r[1] == epoch_now]
+            state["queue"].clear()
+            state["queue"].extend(keep)
+            state["keys"] = {(r[0].id, r[1]) for r in keep}
+        for cue, *_rest in stale:
+            Logger.info(
+                f"Not restoring {type(cue).__name__} {cue.id}: a STOP or a load "
+                "happened since it was queued"
+            )
+
+    def _restore_loop(self) -> None:
+        """The Restore thread: one queued cue at a time, in order."""
+        state = self._restore_state()
+        Logger.info("Restore worker started")
+        try:
+            while True:
+                with state["cv"]:
+                    while not state["queue"] and not state["stop"]:
+                        state["cv"].wait()
+                    if state["stop"]:
+                        Logger.info("Restore worker stopped")
+                        return
+                    item = state["queue"].popleft()
+                    # Freed at dequeue, not at the end: a cue disarmed again
+                    # while its own restore runs is queued again.
+                    state["keys"].discard((item[0].id, item[1]))
+                try:
+                    self._restore_one(item)
+                except Exception as e:
+                    Logger.error(
+                        f"Restore of {type(item[0]).__name__} {item[0].id} "
+                        f"raised: {e!r}; going on with the next one"
+                    )
+                with state["cv"]:
+                    idle = not state["queue"]
+                if idle:
+                    self.log_armed_inventory("Restore")
+        except BaseException as e:
+            Logger.error(f"Restore worker exited: {e!r}")
+            raise
+
+    def _restore_one(self, item: tuple) -> None:
+        cue, epoch, gen, _why = item
+        kind = type(cue).__name__
+        with self._lock:
+            epoch_now = self._disarm_epoch
+            member = (
+                self._standing_gen == gen and self._standing_map().get(cue.id) is cue
+            )
+            loaded = bool(getattr(cue, "loaded", False))
+        if epoch != epoch_now:
+            Logger.info(
+                f"Not restoring {kind} {cue.id}: a STOP or a load happened "
+                "since it was queued"
+            )
+            return
+        if not member:
+            Logger.info(f"Not restoring {kind} {cue.id}: outside the restore set")
+            return
+        if loaded:
+            Logger.debug(
+                f"Not restoring {kind} {cue.id}: already armed (an earlier "
+                "restore's chain, or another arm)"
+            )
+            return
+        if not chain_pass.cue_enabled(cue):
+            Logger.info(f"Not restoring {kind} {cue.id}: disabled")
+            return
+        walk = _ArmWalk(epoch=epoch, admit=self._in_standing)
+        started = monotonic()
+        self.arm(cue, init=True, walk=walk)
+        # Judged by what the walk published, never by arm()'s return value
+        # (False after a caught exception or a claim timeout, True for a
+        # cue it did not arm).
+        # The lines are written when the whole walk returns, which can be after
+        # a STOP or a load released what it published (test3 AC5 a, 12-10: a
+        # "Restored" line 0.4-0.7 s after the STOP that undid it). Each cue is
+        # checked and its line written in ONE lock section: a STOP moves the
+        # epoch under the same lock, so it cannot land between the two.
+        for done in walk.armed:
+            how = "queued" if done is cue else f"chain of {cue.id}"
+            name = f"{type(done).__name__} {done.id}"
+            with self._lock:
+                if epoch != self._disarm_epoch:
+                    Logger.info(
+                        f"Restore of {name} undone: a STOP or a load happened "
+                        f"after it was armed ({how})"
+                    )
+                elif not getattr(done, "loaded", False):
+                    Logger.info(
+                        f"Restore of {name} undone: released again before the "
+                        f"restore ended ({how})"
+                    )
+                else:
+                    took = getattr(done, "_armed_at", started) - started
+                    Logger.info(f"Restored {name} in {took:.3f} s ({how})")
+        if not any(done is cue for done in walk.armed) and not getattr(
+            cue, "loaded", False
+        ):
+            if epoch != self._disarm_epoch:
+                why = "a STOP or a load happened during it"
+            elif not chain_pass.cue_enabled(cue):
+                Logger.info(
+                    f"Not restoring {kind} {cue.id}: disabled while it was "
+                    "being armed"
+                )
+                return
+            else:
+                why = "its arm failed or its wait timed out (see the lines above)"
+            Logger.warning(f"Restore failed: {kind} {cue.id}: {why}")
+
+    def stop_restore_worker(self, timeout: float = 2.0) -> None:
+        """Shutdown (NodeEngine.stop_node_engine): drop the queue, stop the
+        worker, join it for at most `timeout` seconds."""
+        state = self.__dict__.get("_restore")
+        if state is None:
+            return
+        with state["cv"]:
+            state["stop"] = True
+            dropped = len(state["queue"])
+            state["queue"].clear()
+            state["keys"].clear()
+            state["cv"].notify_all()
+            worker = state["thread"]
+        if dropped:
+            Logger.info(f"Restore worker stopping: {dropped} queued item(s) dropped")
+        if worker is not None and worker is not current_thread():
+            worker.join(timeout)
+            if worker.is_alive():
+                Logger.warning(
+                    f"Restore worker still busy after {timeout:.0f} s at shutdown"
+                )
 
     def get_next_cue(self, cue: Cue) -> Cue | None:
         """Returns the next cue to be played."""
@@ -2667,8 +3209,17 @@ class CueHandler:
             # and never holds the GO or the other cues of the pass.
             if not getattr(cue, "loaded", False):
                 # 869fbyjzx: an arm in flight is waited for, not a fallback.
+                # 1amfwm7mn29: so is a release (a disarm still giving back the
+                # cue's player); this thread then arms the cue itself.
+                # describe_arm_in_flight stays the seam that decides (tests
+                # stub it); the claim's kind only picks the wording.
                 in_flight = self.describe_arm_in_flight(cue)
-                if in_flight is not None:
+                if in_flight is not None and self._claim_kind(cue) == "release":
+                    Logger.info(
+                        f"Cue {cue.id} is still being released ({in_flight}) "
+                        f"at dispatch — waiting, then arming"
+                    )
+                elif in_flight is not None:
                     Logger.info(
                         f"Cue {cue.id} is still being armed ({in_flight}) at "
                         f"dispatch — waiting for the arm in progress"
@@ -3619,41 +4170,22 @@ class CueHandler:
         outside the lock while the claim is held, so no arm of the same cue
         can run meanwhile; the claim is released in a finally (a leaked one
         would make the cue unarmable until the engine restarts). Returns True
-        if it disarmed."""
-        with self._lock:
-            registry = self._arming_registry()
-            if (
-                getattr(cue, "_go_generation", 0) != gen
-                or self._disarm_epoch != disarm_epoch
-                or not getattr(cue, "loaded", False)
-                or getattr(cue, "_armed_at", None) != armed_at
-                or registry.get(cue.id) is not None
-            ):
-                return False
-            claim = _ArmClaim(holder=current_thread().name, started=monotonic())
-            registry[cue.id] = claim
-            cue.loaded = False
-            cue._playing = False
-            if cue.id in self._armed_cues_set:
-                self._armed_cues.remove(cue)
-                self._armed_cues_set.discard(cue.id)
-        try:
-            Logger.info(f"Disarming cue {cue.id} ({reason})")
-            try:
-                if isinstance(cue, AudioCue):
-                    self.communications_thread.remove_player(
-                        f"audioplayer_{cue.id}", timeout=0.1
-                    )
-                self.communications_thread.remove_cue(cue.id, timeout=0.1)
-            except Exception:
-                pass
-            self._release_cue_resources(cue, reason)
-        finally:
-            with self._lock:
-                if registry.get(cue.id) is claim:
-                    del registry[cue.id]
-            claim.event.set()
-        return True
+        if it disarmed. A thin caller of _release_cue (1amfwm7mn29), which
+        also queues the restore after a guarded ``cue_end``."""
+
+        def unchanged() -> bool:
+            # Run by _release_cue under self._lock.
+            return (
+                getattr(cue, "_go_generation", 0) == gen
+                and self._disarm_epoch == disarm_epoch
+                and getattr(cue, "loaded", False)
+                and getattr(cue, "_armed_at", None) == armed_at
+                and self._arming_registry().get(cue.id) is None
+            )
+
+        return self._release_cue(
+            cue, reason, guard=unchanged, cancel_start=False, announce=True
+        )
 
     def wait_for_cue(self, thread: Thread) -> None:
         """Waits for a cue to finish."""
