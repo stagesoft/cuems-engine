@@ -1,3 +1,25 @@
+cuems-engine (0.1.0rc6-12) bookworm; urgency=medium
+
+  * Merge rc_1 into debian/bookworm (0.1.0rc6-12, 1amfwm7mn29, PR #70): a
+    cue disarmed at the end of its pass (cue_end) or by an ActionCue stop is
+    armed again in the background, so the next GO without reloading no
+    longer arms 7-8 AudioCues at once at dispatch (1.5-2.7 s late, and the
+    parallel arms behind the jaen-antigua-prision crash of 2026-12-04/05).
+    - The set restored is what the last load or STOP armed, by position
+      ("Restore set after load|STOP"). One Restore thread arms the queued
+      cues one at a time ("Restore queued", "Restored <cue> in N s"); a
+      STOP, load, unload or shutdown cancels what is pending ("Restore of
+      <cue> undone").
+    - A disarm holds the cue's claim until its player is released, so an
+      old teardown never removes a new player.
+    - Measured: test3 with a jaen-like stop chain (65 cycles, no arm at
+      dispatch); test2 with a GO back to an ended chain: rc6-11 armed 8 cues
+      at dispatch and node01 was 1.5 s late, rc6-12 0 and on time.
+    - Not covered: a cue that no load or STOP armed (outside the restore
+      set) is still armed at its dispatch, as before.
+
+ -- Ion Reguera <ion@stagelab.coop>  Mon, 14 Dec 2026 19:03:34 +0100
+
 cuems-engine (0.1.0rc6-11) bookworm; urgency=medium
 
   * Merge rc_1 into debian/bookworm (0.1.0rc6-11, 1amfwm7mmq0, PR #68): the
