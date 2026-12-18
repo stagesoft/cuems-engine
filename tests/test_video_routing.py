@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileContributor: Adrià Masip <adria@stagelab.coop>
+# SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
 
 """Routing coverage for VideoCueOutput custom regions.
 
@@ -77,11 +78,12 @@ def _cue(outputs):
 
 
 def test_make_custom_video_output_converts_to_pixels(handler):
-    """Normalized (0.1,0.1,0.5,0.5) on 1920x1080 -> pixel (192,108,960,540)."""
+    """Normalized (0.1,0.1,0.5,0.5) on 1920x1080: the top edge at 108 px is a
+    bottom-based y of 1080 - 108 - 540 = 432, the videocomposer's origin."""
     vo = handler.make_custom_video_output(_custom_output(x=0.1, y=0.1, w=0.5, h=0.5))
     assert vo.canvas_region == {
         "x": 192,
-        "y": 108,
+        "y": 432,
         "width": 960,
         "height": 540,
     }
@@ -99,8 +101,28 @@ def test_make_custom_video_output_matches_video_output_kwargs(handler):
     vo2 = handler.make_custom_video_output(_custom_output(x=0.0, y=0.0, w=0.5, h=0.5))
     x2, y2 = vo2.get_layer_placement()
     # Region center at (480, 270); canvas center at (960, 540);
-    # return (region_cx - canvas_cx, canvas_cy - region_cy) = (-480, 270).
-    assert (x2, y2) == (-480, 270)
+    # the area is ABOVE the centre and the videocomposer's positive y points
+    # down, so (-480, -270).
+    assert (x2, y2) == (-480, -270)
+
+
+def test_custom_area_at_the_top_is_placed_at_the_top(handler):
+    """Measured on test2: y=0.1, h=0.5 filled rows 432-971 instead of 108-647,
+    because the area was read from the bottom of the canvas."""
+    vo = handler.make_custom_video_output(_custom_output(x=0.25, y=0.1, w=0.5, h=0.5))
+    assert vo.get_layer_placement() == (0, 378 - 540)
+
+
+def test_alias_outputs_of_different_heights_keep_their_placement():
+    """A 4K beside a 1080p, both at y=0: the videocomposer cuts the 1080p from
+    the BOTTOM of the 2160 canvas, so its layer sits below the centre."""
+    vo = VideoOutput(
+        name="1",
+        canvas_region={"x": 3840, "y": 0, "width": 1920, "height": 1080},
+        canvas_width=5760,
+        canvas_height=2160,
+    )
+    assert vo.get_layer_placement() == (1920, 540)
 
 
 def test_resolve_canvas_dimensions_requires_aliases(handler):
@@ -128,7 +150,7 @@ def test_resolve_custom_synthesizes_from_inline_region(handler):
     assert vo is not handler._video_outputs["0"]
     assert vo.canvas_region == {
         "x": 192,
-        "y": 108,
+        "y": 432,
         "width": 960,
         "height": 540,
     }
@@ -183,4 +205,5 @@ def test_resolve_custom_does_not_touch_video_outputs_map(handler):
 def test_resolve_custom_any_index(handler):
     cue = _cue([_custom_output(n=3, x=0.5, y=0.0, w=0.5, h=0.5)])
     vo = handler.resolve_video_output_for_cue(cue, "custom_3")
-    assert vo.canvas_region == {"x": 960, "y": 0, "width": 960, "height": 540}
+    # top right quarter: y counts from the bottom of the canvas
+    assert vo.canvas_region == {"x": 960, "y": 540, "width": 960, "height": 540}

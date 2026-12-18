@@ -1,3 +1,16 @@
+cuems-engine (0.1.0rc6-13) bookworm; urgency=medium
+
+  * Merge rc_1 into debian/bookworm (0.1.0rc6-13, PR #72): a cue's custom
+    video area is placed from the top of the canvas, as the UI shows it; it
+    came out mirrored top to bottom (1amfwm7peg0).
+    - UPGRADE NOTE: a show whose custom areas were moved by eye to make up
+      for the mirroring needs its y corrected: new y = 1 - y - height.
+  * At each load the node names the video cues aimed at a configured output
+    with no screen connected (UNPLUGGED_VIDEO_OUTPUT in the node journal);
+    the cue loads and plays as before (1amfwm7peg5).
+
+ -- Ion Reguera <ion@stagelab.coop>  Fri, 18 Dec 2026 16:50:21 +0100
+
 cuems-engine (0.1.0rc6-12) bookworm; urgency=medium
 
   * Merge rc_1 into debian/bookworm (0.1.0rc6-12, 1amfwm7mn29, PR #70): a

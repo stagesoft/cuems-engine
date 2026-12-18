@@ -1333,6 +1333,9 @@ class NodeEngine(BaseEngine):
         """Name every enabled video cue of this node that points at an output
         this node doesn't drive (869fgq3xv). Log only.
 
+        Also names the ones aimed at a driven output with no screen connected
+        (UNPLUGGED_VIDEO_OUTPUT); those are not in the returned list.
+
         Such an output is never loaded (arm_videoCue), so the cue stays dark
         there; this says so at load, before the show, instead of on the
         screens. Also starts the load's once-only arm errors afresh. Uses the
@@ -1363,7 +1366,16 @@ class NodeEngine(BaseEngine):
 
             driven = PLAYER_HANDLER.driven_video_outputs()
             for cue, output_names in video_cues:
-                _, unrouted = PLAYER_HANDLER.partition_cue_outputs(cue, output_names)
+                routed, unrouted = PLAYER_HANDLER.partition_cue_outputs(
+                    cue, output_names
+                )
+                for output_name, connector in PLAYER_HANDLER.unplugged_outputs(routed):
+                    Logger.warning(
+                        f"UNPLUGGED_VIDEO_OUTPUT: cue {cue.id}"
+                        f' "{getattr(cue, "name", "")}" → output "{output_name}"'
+                        f" ({connector}) has no screen connected; the cue plays"
+                        " but cannot be seen there"
+                    )
                 if not unrouted:
                     continue
                 found.append(

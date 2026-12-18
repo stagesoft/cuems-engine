@@ -33,11 +33,13 @@ placing every layer wrong.
 """
 
 import configparser
+import glob
 import os
 import re
 from typing import Optional, Tuple
 
 DEFAULT_DISPLAY_CONF = "/run/cuems/display.conf"
+SYS_DRM = "/sys/class/drm"
 
 
 class DisplayConfNotFoundError(RuntimeError):
@@ -108,6 +110,28 @@ def _disabled_outputs(sectioned: str) -> set:
         if line[:eq] == "enabled":
             enabled[current] = line[eq + 1 :] in ("true", "1")
     return {connector for connector, on in enabled.items() if not on}
+
+
+def is_unplugged(connector: str, sys_drm: str = SYS_DRM) -> bool:
+    """True when the kernel knows this connector and nothing is plugged in.
+
+    Reads ``/sys/class/drm/card*-<connector>/status``, which returns the last
+    known state and does not probe the screen. With several graphics cards the
+    name can repeat: plugged in on any of them counts as plugged. An unknown
+    connector, an ``unknown`` state or an unreadable file is False: this only
+    feeds a warning, which must not cry wolf. Never raises.
+    """
+    states = []
+    pattern = os.path.join(
+        glob.escape(sys_drm), f"card*-{glob.escape(str(connector))}", "status"
+    )
+    for path in glob.glob(pattern):
+        try:
+            with open(path) as f:
+                states.append(f.read().strip())
+        except OSError:
+            return False
+    return bool(states) and all(state == "disconnected" for state in states)
 
 
 def read_display_conf(
