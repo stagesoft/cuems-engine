@@ -420,6 +420,23 @@ class TestLoadPreflight:
         assert found == []
         assert not [m for m in _messages(logger.warning) if "UNROUTED" in m]
 
+    def test_a_driven_output_with_no_screen_is_named_but_still_routed(self):
+        cue = _video("Lobby")
+        node = _node([cue], {cue.id: ["0", "2", "custom_0"]})
+        lit, bare, area = _output(), _output(), _output()
+        lit.mapped_to, bare.mapped_to, area.mapped_to = "HDMI-A-1", "HDMI-A-3", "c"
+        with patch(
+            "cuemsengine.players.PlayerHandler.is_unplugged",
+            side_effect=lambda connector: connector != "HDMI-A-1",
+        ):
+            found, logger = self._check(
+                node, _resolver({"0": lit, "2": bare, "custom_0": area})
+            )
+        assert found == []
+        lines = [m for m in _messages(logger.warning) if "UNPLUGGED" in m]
+        assert len(lines) == 1
+        assert "HDMI-A-3" in lines[0] and "Lobby" in lines[0]
+
     def test_a_node_without_a_video_stack_gets_one_summary_line(self):
         a, b = _video("A"), _video("B")
         node = _node([a, b], {a.id: ["0"], b.id: ["1"]})

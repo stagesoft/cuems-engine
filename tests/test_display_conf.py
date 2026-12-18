@@ -409,3 +409,39 @@ enabled=false
     )
     with pytest.raises(DisplayConfNotFoundError):
         read_display_conf(path)
+
+
+# ---------------------------------------------------------------------------
+# is_unplugged
+# ---------------------------------------------------------------------------
+
+
+def _drm(root, **states):
+    for name, state in states.items():
+        d = root / name.replace("_", "-")
+        d.mkdir()
+        (d / "status").write_text(state + "\n")
+    return str(root)
+
+
+def test_is_unplugged_only_when_the_kernel_says_disconnected(tmp_path):
+    from cuemsengine.tools.display_conf import is_unplugged
+
+    drm = _drm(
+        tmp_path,
+        card0_HDMI_A_1="connected",
+        card0_HDMI_A_3="disconnected",
+        card0_DP_1="unknown",
+    )
+    assert is_unplugged("HDMI-A-3", drm) is True
+    assert is_unplugged("HDMI-A-1", drm) is False
+    assert is_unplugged("DP-1", drm) is False
+    assert is_unplugged("DP-9", drm) is False  # not a connector of this machine
+    assert is_unplugged("HDMI-A-3", str(tmp_path / "nowhere")) is False
+
+
+def test_is_unplugged_with_the_same_name_on_two_cards(tmp_path):
+    from cuemsengine.tools.display_conf import is_unplugged
+
+    drm = _drm(tmp_path, card0_DP_1="disconnected", card1_DP_1="connected")
+    assert is_unplugged("DP-1", drm) is False
