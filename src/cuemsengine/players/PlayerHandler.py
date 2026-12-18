@@ -17,6 +17,7 @@ from cuemsutils.cues import AudioCue
 from cuemsutils.cues.Cue import Cue
 from cuemsutils.log import Logger
 
+from ..tools.display_conf import is_unplugged
 from ..tools.PortHandler import PORT_HANDLER
 from .AudioMixer import AudioMixer, MixerClient, start_audio_mixer
 from .AudioPlayer import AudioClient, AudioPlayer, start_audio_output
@@ -957,10 +958,16 @@ class PlayerHandler:
         canvas_w, canvas_h = self._resolve_canvas_dimensions()
         region_px = {
             "x": int(region_norm["x"] * canvas_w),
-            "y": int(region_norm["y"] * canvas_h),
             "width": int(region_norm["width"] * canvas_w),
             "height": int(region_norm["height"] * canvas_h),
         }
+        # The area comes from the UI, measured from the TOP of the canvas. The
+        # videocomposer samples an output's canvas_region.y from the BOTTOM,
+        # and get_layer_placement follows it, so convert here. Do not flip the
+        # sign in get_layer_placement instead: alias outputs of different
+        # heights side by side (a 4K next to a 1080p) depend on it.
+        top = int(region_norm["y"] * canvas_h)
+        region_px["y"] = canvas_h - top - region_px["height"]
         return VideoOutput(
             name=cue_output.get("output_name", "custom"),
             canvas_region=region_px,
@@ -1031,6 +1038,20 @@ class PlayerHandler:
         return [
             f"{name}={getattr(output, 'mapped_to', '?')}"
             for name, output in sorted(self._video_outputs.items())
+        ]
+
+    @staticmethod
+    def unplugged_outputs(
+        routed: list[tuple[int, str, VideoOutput]],
+    ) -> list[tuple[str, str]]:
+        """Of a cue's ``routed`` outputs (see partition_cue_outputs), the ones
+        with no screen connected right now, as ``(output_name, connector)``.
+        A custom area has no connector of its own and is left out. The cue
+        still plays there: for a warning only."""
+        return [
+            (name, output.mapped_to)
+            for _, name, output in routed
+            if not name.startswith("custom_") and is_unplugged(output.mapped_to)
         ]
 
     def first_unrouted_report(self, cue_id, output_name) -> bool:
