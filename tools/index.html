@@ -6387,8 +6387,8 @@ placing every layer wrong.</p>
 
               <details class="mkdocstrings-source">
                 <summary>Source code in <code>src/cuemsengine/tools/display_conf.py</code></summary>
-                <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">45</span>
-<span class="normal">46</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">DisplayConfNotFoundError</span><span class="p">(</span><span class="ne">RuntimeError</span><span class="p">):</span>
+                <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">47</span>
+<span class="normal">48</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">DisplayConfNotFoundError</span><span class="p">(</span><span class="ne">RuntimeError</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""display.conf is missing, unreadable, or has no [output:*] sections."""</span>
 </code></pre></div></td></tr></table></div>
               </details>
@@ -6427,10 +6427,10 @@ the per-output region bounding box).</p>
 
               <details class="mkdocstrings-source">
                 <summary>Source code in <code>src/cuemsengine/tools/display_conf.py</code></summary>
-                <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">49</span>
-<span class="normal">50</span>
-<span class="normal">51</span>
-<span class="normal">52</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">DisplayConfValueError</span><span class="p">(</span><span class="ne">RuntimeError</span><span class="p">):</span>
+                <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">51</span>
+<span class="normal">52</span>
+<span class="normal">53</span>
+<span class="normal">54</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">DisplayConfValueError</span><span class="p">(</span><span class="ne">RuntimeError</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""display.conf is present but contains an invalid value (e.g. a</span>
 <span class="sd">    canvas_size override that is malformed, non-positive, or smaller than</span>
 <span class="sd">    the per-output region bounding box)."""</span>
@@ -6454,8 +6454,9 @@ the per-output region bounding box).</p>
     <div class="doc doc-contents ">
 
         <p>True when the kernel knows this connector and nothing is plugged in.</p>
-<p>Reads <code>/sys/class/drm/card*-&lt;connector&gt;/status</code>, which returns the last
-known state and does not probe the screen. With several graphics cards the
+<p>Reads <code>/sys/class/drm/card&lt;N&gt;-&lt;connector&gt;/status</code>, which returns the last
+known state and does not probe the screen. The connector is matched by its
+WHOLE name: <code>A-1</code> is not <code>HDMI-A-1</code>. With several graphics cards the
 name can repeat: plugged in on any of them counts as plugged. An unknown
 connector, an <code>unknown</code> state or an unreadable file is False: this only
 feeds a warning, which must not cry wolf. Never raises.</p>
@@ -6463,9 +6464,7 @@ feeds a warning, which must not cry wolf. Never raises.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/tools/display_conf.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">115</span>
-<span class="normal">116</span>
-<span class="normal">117</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">117</span>
 <span class="normal">118</span>
 <span class="normal">119</span>
 <span class="normal">120</span>
@@ -6482,24 +6481,38 @@ feeds a warning, which must not cry wolf. Never raises.</p>
 <span class="normal">131</span>
 <span class="normal">132</span>
 <span class="normal">133</span>
-<span class="normal">134</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">is_unplugged</span><span class="p">(</span><span class="n">connector</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">sys_drm</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">SYS_DRM</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="normal">134</span>
+<span class="normal">135</span>
+<span class="normal">136</span>
+<span class="normal">137</span>
+<span class="normal">138</span>
+<span class="normal">139</span>
+<span class="normal">140</span>
+<span class="normal">141</span>
+<span class="normal">142</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">is_unplugged</span><span class="p">(</span><span class="n">connector</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">sys_drm</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">SYS_DRM</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""True when the kernel knows this connector and nothing is plugged in.</span>
 
-<span class="sd">    Reads ``/sys/class/drm/card*-&lt;connector&gt;/status``, which returns the last</span>
-<span class="sd">    known state and does not probe the screen. With several graphics cards the</span>
+<span class="sd">    Reads ``/sys/class/drm/card&lt;N&gt;-&lt;connector&gt;/status``, which returns the last</span>
+<span class="sd">    known state and does not probe the screen. The connector is matched by its</span>
+<span class="sd">    WHOLE name: ``A-1`` is not ``HDMI-A-1``. With several graphics cards the</span>
 <span class="sd">    name can repeat: plugged in on any of them counts as plugged. An unknown</span>
 <span class="sd">    connector, an ``unknown`` state or an unreadable file is False: this only</span>
 <span class="sd">    feeds a warning, which must not cry wolf. Never raises.</span>
 <span class="sd">    """</span>
+    <span class="n">name</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">connector</span><span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">entries</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">listdir</span><span class="p">(</span><span class="n">sys_drm</span><span class="p">))</span>
+    <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">False</span>
     <span class="n">states</span> <span class="o">=</span> <span class="p">[]</span>
-    <span class="n">pattern</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
-        <span class="n">glob</span><span class="o">.</span><span class="n">escape</span><span class="p">(</span><span class="n">sys_drm</span><span class="p">),</span> <span class="sa">f</span><span class="s2">"card*-</span><span class="si">{</span><span class="n">glob</span><span class="o">.</span><span class="n">escape</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">connector</span><span class="p">))</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="s2">"status"</span>
-    <span class="p">)</span>
-    <span class="k">for</span> <span class="n">path</span> <span class="ow">in</span> <span class="n">glob</span><span class="o">.</span><span class="n">glob</span><span class="p">(</span><span class="n">pattern</span><span class="p">):</span>
+    <span class="k">for</span> <span class="n">entry</span> <span class="ow">in</span> <span class="n">entries</span><span class="p">:</span>
+        <span class="n">match</span> <span class="o">=</span> <span class="n">_DRM_CARD_CONNECTOR</span><span class="o">.</span><span class="n">fullmatch</span><span class="p">(</span><span class="n">entry</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">match</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">match</span><span class="o">.</span><span class="n">group</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span> <span class="o">!=</span> <span class="n">name</span><span class="p">:</span>
+            <span class="k">continue</span>
         <span class="k">try</span><span class="p">:</span>
-            <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">path</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
+            <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">sys_drm</span><span class="p">,</span> <span class="n">entry</span><span class="p">,</span> <span class="s2">"status"</span><span class="p">),</span> <span class="n">encoding</span><span class="o">=</span><span class="s2">"ascii"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
                 <span class="n">states</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">f</span><span class="o">.</span><span class="n">read</span><span class="p">()</span><span class="o">.</span><span class="n">strip</span><span class="p">())</span>
-        <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>
+        <span class="k">except</span> <span class="p">(</span><span class="ne">OSError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">):</span>
             <span class="k">return</span> <span class="kc">False</span>
     <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span><span class="n">states</span><span class="p">)</span> <span class="ow">and</span> <span class="nb">all</span><span class="p">(</span><span class="n">state</span> <span class="o">==</span> <span class="s2">"disconnected"</span> <span class="k">for</span> <span class="n">state</span> <span class="ow">in</span> <span class="n">states</span><span class="p">)</span>
 </code></pre></div></td></tr></table></div>
@@ -6540,15 +6553,7 @@ feeds a warning, which must not cry wolf. Never raises.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/tools/display_conf.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">137</span>
-<span class="normal">138</span>
-<span class="normal">139</span>
-<span class="normal">140</span>
-<span class="normal">141</span>
-<span class="normal">142</span>
-<span class="normal">143</span>
-<span class="normal">144</span>
-<span class="normal">145</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">145</span>
 <span class="normal">146</span>
 <span class="normal">147</span>
 <span class="normal">148</span>
@@ -6633,7 +6638,15 @@ feeds a warning, which must not cry wolf. Never raises.</p>
 <span class="normal">227</span>
 <span class="normal">228</span>
 <span class="normal">229</span>
-<span class="normal">230</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">read_display_conf</span><span class="p">(</span>
+<span class="normal">230</span>
+<span class="normal">231</span>
+<span class="normal">232</span>
+<span class="normal">233</span>
+<span class="normal">234</span>
+<span class="normal">235</span>
+<span class="normal">236</span>
+<span class="normal">237</span>
+<span class="normal">238</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">read_display_conf</span><span class="p">(</span>
     <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">DEFAULT_DISPLAY_CONF</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">dict</span><span class="p">,</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">]]:</span>
 <span class="w">    </span><span class="sd">"""Parse display.conf and return ``(regions, canvas_size)``.</span>
