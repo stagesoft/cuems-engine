@@ -1,3 +1,17 @@
+cuems-engine (0.1.0rc6-14) bookworm; urgency=medium
+
+  * Merge rc_1 into debian/bookworm (0.1.0rc6-14, PR #74): the warning for a
+    video output with no screen connected (UNPLUGGED_VIDEO_OUTPUT, new in
+    0.1.0rc6-13) is more exact (1amfwm7peg5). Journal only: what loads and
+    plays does not change.
+    - The connector is matched by its whole name. "A-1" was taken for
+      HDMI-A-1.
+    - Besides the line for each cue, one line for each connector says how
+      many video cues are aimed at it.
+    - A connector state that cannot be read never stops the load check.
+
+ -- Ion Reguera <ion@stagelab.coop>  Tue, 22 Dec 2026 23:30:41 +0100
+
 cuems-engine (0.1.0rc6-13) bookworm; urgency=medium
 
   * Merge rc_1 into debian/bookworm (0.1.0rc6-13, PR #72): a cue's custom
