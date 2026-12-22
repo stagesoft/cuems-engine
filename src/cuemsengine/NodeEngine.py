@@ -1365,6 +1365,7 @@ class NodeEngine(BaseEngine):
                 return found
 
             driven = PLAYER_HANDLER.driven_video_outputs()
+            unplugged = {}  # connector -> ids of the cues aimed at it
             for cue, output_names in video_cues:
                 routed, unrouted = PLAYER_HANDLER.partition_cue_outputs(
                     cue, output_names
@@ -1376,6 +1377,7 @@ class NodeEngine(BaseEngine):
                         f" ({connector}) has no screen connected; the cue plays"
                         " but cannot be seen there"
                     )
+                    unplugged.setdefault(connector, set()).add(cue.id)
                 if not unrouted:
                     continue
                 found.append(
@@ -1395,6 +1397,12 @@ class NodeEngine(BaseEngine):
                         f' → output "{output_name}" not driven by this node ({reason});'
                         f" it will stay dark. Driven outputs: {driven}"
                     )
+            for connector, cue_ids in unplugged.items():
+                Logger.warning(
+                    f"UNPLUGGED_VIDEO_OUTPUT: {connector} has no screen connected;"
+                    f" {len(cue_ids)} video cue(s) are aimed at it (one line"
+                    " per cue above)"
+                )
             if found:
                 Logger.warning(
                     f"{len(found)} video cue(s) point at outputs this node doesn't"

@@ -434,8 +434,24 @@ class TestLoadPreflight:
             )
         assert found == []
         lines = [m for m in _messages(logger.warning) if "UNPLUGGED" in m]
-        assert len(lines) == 1
-        assert "HDMI-A-3" in lines[0] and "Lobby" in lines[0]
+        per_cue = [m for m in lines if "cue " in m and "Lobby" in m]
+        summary = [m for m in lines if m not in per_cue]
+        assert len(per_cue) == 1 and "HDMI-A-3" in per_cue[0]
+        # 1amfwm7peg5 M2: one summary line per connector, with the cue count
+        assert len(summary) == 1
+        assert "HDMI-A-3" in summary[0] and "1 video cue(s)" in summary[0]
+
+    def test_a_bare_connector_gets_one_summary_line_for_all_its_cues(self):
+        a, b = _video("A"), _video("B")
+        node = _node([a, b], {a.id: ["2"], b.id: ["2"]})
+        bare = _output()
+        bare.mapped_to = "HDMI-A-3"
+        with patch("cuemsengine.players.PlayerHandler.is_unplugged", return_value=True):
+            found, logger = self._check(node, _resolver({"2": bare}))
+        assert found == []
+        lines = [m for m in _messages(logger.warning) if "UNPLUGGED" in m]
+        assert len(lines) == 3  # one per cue, then one for the connector
+        assert "2 video cue(s)" in lines[-1] and "HDMI-A-3" in lines[-1]
 
     def test_a_node_without_a_video_stack_gets_one_summary_line(self):
         a, b = _video("A"), _video("B")
