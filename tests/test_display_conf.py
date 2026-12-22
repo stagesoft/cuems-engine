@@ -471,7 +471,8 @@ def test_is_unplugged_never_raises_on_an_unreadable_status(tmp_path):
     # status is not text: read() raises UnicodeDecodeError (a ValueError)
     (tmp_path / "card0-HDMI-A-2" / "status").write_bytes(b"\xff\xfe\x00\x80")
     assert is_unplugged("HDMI-A-2", drm) is False
-    # the directory itself is not there / is a file
+    # the drm root is missing, or is a file and not a directory
+    assert is_unplugged("HDMI-A-1", str(tmp_path / "nowhere")) is False
     assert (
         is_unplugged("HDMI-A-1", str(tmp_path / "card0-HDMI-A-2" / "status")) is False
     )

@@ -135,7 +135,7 @@ def is_unplugged(connector: str, sys_drm: str = SYS_DRM) -> bool:
         if match is None or match.group(1) != name:
             continue
         try:
-            with open(os.path.join(sys_drm, entry, "status")) as f:
+            with open(os.path.join(sys_drm, entry, "status"), encoding="ascii") as f:
                 states.append(f.read().strip())
         except (OSError, ValueError):
             return False
