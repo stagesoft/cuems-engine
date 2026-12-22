@@ -33,13 +33,15 @@ placing every layer wrong.
 """
 
 import configparser
-import glob
 import os
 import re
 from typing import Optional, Tuple
 
 DEFAULT_DISPLAY_CONF = "/run/cuems/display.conf"
 SYS_DRM = "/sys/class/drm"
+# The kernel names a connector's directory card<N>-<connector>, e.g.
+# card0-HDMI-A-1; the connector name itself holds dashes.
+_DRM_CARD_CONNECTOR = re.compile(r"card\d+-(.+)")
 
 
 class DisplayConfNotFoundError(RuntimeError):
@@ -115,21 +117,27 @@ def _disabled_outputs(sectioned: str) -> set:
 def is_unplugged(connector: str, sys_drm: str = SYS_DRM) -> bool:
     """True when the kernel knows this connector and nothing is plugged in.
 
-    Reads ``/sys/class/drm/card*-<connector>/status``, which returns the last
-    known state and does not probe the screen. With several graphics cards the
+    Reads ``/sys/class/drm/card<N>-<connector>/status``, which returns the last
+    known state and does not probe the screen. The connector is matched by its
+    WHOLE name: ``A-1`` is not ``HDMI-A-1``. With several graphics cards the
     name can repeat: plugged in on any of them counts as plugged. An unknown
     connector, an ``unknown`` state or an unreadable file is False: this only
     feeds a warning, which must not cry wolf. Never raises.
     """
+    name = str(connector)
+    try:
+        entries = sorted(os.listdir(sys_drm))
+    except OSError:
+        return False
     states = []
-    pattern = os.path.join(
-        glob.escape(sys_drm), f"card*-{glob.escape(str(connector))}", "status"
-    )
-    for path in glob.glob(pattern):
+    for entry in entries:
+        match = _DRM_CARD_CONNECTOR.fullmatch(entry)
+        if match is None or match.group(1) != name:
+            continue
         try:
-            with open(path) as f:
+            with open(os.path.join(sys_drm, entry, "status")) as f:
                 states.append(f.read().strip())
-        except OSError:
+        except (OSError, ValueError):
             return False
     return bool(states) and all(state == "disconnected" for state in states)
 

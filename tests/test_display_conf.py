@@ -445,3 +445,33 @@ def test_is_unplugged_with_the_same_name_on_two_cards(tmp_path):
 
     drm = _drm(tmp_path, card0_DP_1="disconnected", card1_DP_1="connected")
     assert is_unplugged("DP-1", drm) is False
+
+
+def test_is_unplugged_matches_the_whole_connector_name(tmp_path):
+    """1amfwm7peg5 M1: ``A-1`` is the tail of ``HDMI-A-1`` and must not match it."""
+    from cuemsengine.tools.display_conf import is_unplugged
+
+    drm = _drm(tmp_path, card0_HDMI_A_1="disconnected", card0_eDP_1="disconnected")
+    assert is_unplugged("A-1", drm) is False
+    assert is_unplugged("DP-1", drm) is False  # eDP-1 is another connector
+    assert is_unplugged("HDMI-A-1", drm) is True
+    assert is_unplugged("eDP-1", drm) is True
+
+
+def test_is_unplugged_never_raises_on_an_unreadable_status(tmp_path):
+    """1amfwm7peg5 M3: a status that cannot be read counts as plugged in, so
+    the warning never cries wolf, and the function never raises."""
+    from cuemsengine.tools.display_conf import is_unplugged
+
+    drm = _drm(tmp_path, card0_HDMI_A_1="disconnected", card0_HDMI_A_2="connected")
+    # status is a directory: open() raises IsADirectoryError (an OSError)
+    (tmp_path / "card0-HDMI-A-1" / "status").unlink()
+    (tmp_path / "card0-HDMI-A-1" / "status").mkdir()
+    assert is_unplugged("HDMI-A-1", drm) is False
+    # status is not text: read() raises UnicodeDecodeError (a ValueError)
+    (tmp_path / "card0-HDMI-A-2" / "status").write_bytes(b"\xff\xfe\x00\x80")
+    assert is_unplugged("HDMI-A-2", drm) is False
+    # the directory itself is not there / is a file
+    assert (
+        is_unplugged("HDMI-A-1", str(tmp_path / "card0-HDMI-A-2" / "status")) is False
+    )
