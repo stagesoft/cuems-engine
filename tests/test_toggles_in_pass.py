@@ -102,6 +102,10 @@ def _controller(receiving=True, mtc_ms=123_456.0):
     from cuemsengine.ControllerEngine import ControllerEngine
 
     ctrl = object.__new__(ControllerEngine)
+    # A load is held: the toggle goes out with its token and its number.
+    ctrl._init_standby_state()
+    ctrl._load_token = "load-1"
+    ctrl._cues = {CUE_ID: SimpleNamespace(id=CUE_ID, enabled=True)}
     ctrl.cue_enabled_status = {CUE_ID: True}
     ctrl._broadcast_cue_enabled = MagicMock()
     ctrl._forward_command_to_nodes = MagicMock()
@@ -119,7 +123,7 @@ class TestControllerSendTime:
         ctrl._forward_command_to_nodes.assert_called_once_with(
             "/engine/command/cue_enabled",
             f"{CUE_ID} 0",
-            extra={"sent_ms": 123_456.0},
+            extra={"load": "load-1", "n": 1, "sent_ms": 123_456.0},
         )
 
     def test_no_send_time_when_the_listener_is_not_receiving(self):
@@ -127,7 +131,7 @@ class TestControllerSendTime:
         ctrl._cue_enabled_handler(f"{CUE_ID} 1")
         call = ctrl._forward_command_to_nodes.call_args
         assert call.args[:2] == ("/engine/command/cue_enabled", f"{CUE_ID} 1")
-        assert not (call.kwargs.get("extra") or {}).get("sent_ms")
+        assert call.kwargs["extra"] == {"load": "load-1", "n": 1}
         assert len(call.args) == 2
 
     def _forwarded_data(self, extra):

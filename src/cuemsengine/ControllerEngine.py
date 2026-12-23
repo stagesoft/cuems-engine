@@ -10,6 +10,7 @@ import os
 import threading
 import time
 from functools import partial
+from uuid import uuid4
 
 from cuemsutils.cues import ActionCue
 from cuemsutils.log import Logger, logged
@@ -149,9 +150,117 @@ class ControllerEngine(BaseEngine):
         self._node_out_latency: dict[str, float] = {}
         self._lead_logged: set = set()
 
+        # 1amfwm7k6dv: the standby cue and the flags of the load.
+        self._init_standby_state()
+
         super().__init__(**kwargs)
         self.set_editor_request("")
         self.set_node_operation_callback()
+
+    def _init_standby_state(self) -> None:
+        """1amfwm7k6dv: the controller owns the standby cue and the flags.
+
+        _standby: the cue OBJECT the next GO starts, or None. Under
+        _standby_lock, as is everything below but the two _tc_ fields.
+        _standby_lock: one hold makes "decide, write and queue to the nodes"
+        one step for a GO, a STOP, a load, an unload, a selection, a toggle
+        and a node's report, so the nodes receive those commands in the
+        order the controller decided them. Nothing waits inside it: no
+        sleep, no join, no bus reply, no socket, and never the MTC master.
+        Re-entrant only so that a test bus that answers inside a forward
+        does not deadlock; the engine itself never re-enters it.
+        _load_token: the token of the load whose script is held (F1); None
+        from the start of a load until its table is made, and after an
+        unload. On the wire: ``load``.
+        _load_run: the load or the unload in progress (an object), from its
+        hold to the end of its cleanup; None when there is none. A load and
+        an unload are refused meanwhile: a load that came between an
+        unload's hold and its cleanup would be wiped by that cleanup, with
+        the nodes holding it. It gates nothing else: toggles, selections
+        and reports go by _load_token.
+        _load_sent: the load command of _load_token has been queued.
+        _cues: {id text: cue} of the loaded script (BaseEngine.link_script).
+        _toggle_n: {id text: number of the cue's last UI toggle} (F2).
+        _report_c: {id text: count of the last report taken for it} (F5).
+        _tc_want: (what the timecode must do, "play" or "stop" or None; how
+        many stops have been decided). Written only under _standby_lock, as
+        one tuple.
+        _tc_lock, _tc_state, _tc_stops: the MTC master is started and
+        stopped only by _apply_timecode, under _tc_lock and never under
+        _standby_lock; _tc_state is what it was last told ("playing",
+        "stopped", None before the first), _tc_stops how many of the decided
+        stops it has done."""
+        self._standby = None
+        self._standby_lock = threading.RLock()
+        self._load_token = None
+        self._load_run = None
+        self._load_sent = False
+        self._cues = {}
+        self._toggle_n = {}
+        self._report_c = {}
+        self._tc_want = (None, 0)
+        self._tc_lock = threading.Lock()
+        self._tc_state = None
+        self._tc_stops = 0
+
+    def _set_standby(self, cue, why: str) -> None:
+        """The standby cue is ``cue`` (None: none): kept, told to the UI,
+        logged. Call with _standby_lock."""
+        self._standby = cue
+        cue_id = str(cue.id) if cue is not None else ""
+        self.set_status("nextcue", cue_id)
+        Logger.info(f'Next cue updated: {cue_id or "(none)"} ({why})')
+
+    def _close_go(self) -> None:
+        """GO is closed until the nodes report armed again: armed=no, nobody
+        counted as armed, no watchdog. Call with _standby_lock."""
+        self.set_status("armed", "no")
+        with self._cluster_lock:
+            self._armed_nodes.clear()
+        self._cancel_arm_watchdog()
+
+    def _forget_flags(self) -> None:
+        """No load is held: no token, no table, no numbers. Call with
+        _standby_lock."""
+        self._load_token = None
+        self._load_sent = False
+        self._cues = {}
+        self._toggle_n = {}
+        self._report_c = {}
+        self.cue_enabled_status = {}
+
+    def _want_timecode(self, want: str) -> None:
+        """Decide what the timecode must do. Call with _standby_lock; the
+        MTC master is not touched here (see _apply_timecode)."""
+        stops = self._tc_want[1]
+        self._tc_want = (want, stops + 1 if want == "stop" else stops)
+
+    def _apply_timecode(self) -> None:
+        """Bring the MTC master to the newest decision. NEVER with
+        _standby_lock: stopping the master waits for its thread.
+
+        Whoever decided calls this after its hold; whichever caller gets
+        _tc_lock reads the newest decision, so the order in which callers
+        arrive does not matter. A stop decided since the last one done is
+        done first (the timecode starts again from 0), then the master is
+        started if the newest decision is "play" and it is not playing: a
+        start is never sent to a playing master, which would pause it
+        (libmtcmaster's play() toggles)."""
+        with self._tc_lock:
+            want, stops = self._tc_want
+            if stops != self._tc_stops:
+                if self._tc_state != "stopped":
+                    self.stop_timecode()
+                    self._tc_state = "stopped"
+                self._tc_stops = stops
+                # Clear THIS process's 24h MTC wrap accumulator on the
+                # transition, co-orchestrated with the stop above. (Plan 4)
+                listener = getattr(self, "mtc_listener", None)
+                if listener is not None:
+                    listener.reset_24h_state()
+            if want == "play" and self._tc_state != "playing":
+                self.start_timecode()
+                self._tc_state = "playing"
 
     def start(self):
         # The rig-row knobs this controller honours (869feynrj step 5): one
@@ -432,8 +541,18 @@ class ControllerEngine(BaseEngine):
             Logger.error(f"Error forwarding player OSC to nodes: {e}")
 
     def _forward_load_to_nodes(self, project_name: str) -> None:
-        """Forward a load command to NodeEngine via NNG."""
-        self._forward_command_to_nodes("/engine/command/load", project_name)
+        """Forward a load command to NodeEngine via NNG, with the load's
+        token and the standby cue the controller holds (1amfwm7k6dv). Call
+        with _standby_lock."""
+        standby = self._standby
+        self._forward_command_to_nodes(
+            "/engine/command/load",
+            project_name,
+            extra={
+                "load": self._load_token,
+                "standby": str(standby.id) if standby is not None else "",
+            },
+        )
 
     def stop(self):
         self.stop_comms()
@@ -612,10 +731,28 @@ class ControllerEngine(BaseEngine):
                 if sender not in self._adopted_nodes:
                     Logger.debug(f"Ignoring armed_ready from non-adopted node {sender}")
                     return
-                with self._cluster_lock:
-                    self._armed_nodes.add(sender)
-                    armed_now = set(self._armed_nodes)
-                    required = set(self._required_nodes)
+                # 1amfwm7k6dv (F7): a report that names a load counts only
+                # for the load the controller holds; one that names none (an
+                # older node) counts as before.
+                with self._standby_lock:
+                    token = self._load_token
+                    if "load" in operation.data and (
+                        token is None or operation.data.get("load") != token
+                    ):
+                        Logger.info(
+                            f"Ignoring armed_ready from {sender}: it is for "
+                            "another load"
+                        )
+                        return
+                    with self._cluster_lock:
+                        self._armed_nodes.add(sender)
+                        armed_now = set(self._armed_nodes)
+                        required = set(self._required_nodes)
+                    complete = armed_now >= required
+                    if complete and self.get_status("armed") != "yes":
+                        # The timecode must run before GO opens: decided
+                        # here, done below, outside the hold.
+                        self._want_timecode("play")
                 Logger.info(f"Node {sender} armed ({len(armed_now)}/{len(required)})")
                 self._note_engine_version(sender, operation.data.get("engine_version"))
                 self._note_node_latency(sender, operation.data.get("out_latency_ms"))
@@ -628,29 +765,38 @@ class ControllerEngine(BaseEngine):
                         f"without a loop period, legacy loop (a gap per pass) on "
                         f"that node for this load: {legacy}"
                     )
-                if armed_now >= required and self.get_status("armed") != "yes":
-                    if self.go_offset is None:
-                        Logger.info(
-                            "Re-arm after stop complete — restarting timecode"
-                            "and enabling GO"
-                        )
-                        self.start_timecode()
-                        self.go_offset = 0
-                    else:
-                        Logger.info("All required nodes armed — enabling GO")
-                    self.set_status("armed", "yes")
-                    self._cancel_arm_watchdog()
+                if complete:
+                    # Started here only if it is not playing: after a STOP.
+                    # A load started it before it sent the load command.
+                    self._apply_timecode()
+                    with self._standby_lock:
+                        with self._cluster_lock:
+                            still = self._armed_nodes >= self._required_nodes
+                        if (
+                            self._load_token == token
+                            and still
+                            and self._tc_want[0] == "play"
+                            and self.get_status("armed") != "yes"
+                        ):
+                            if self.go_offset is None:
+                                Logger.info(
+                                    "Re-arm after stop complete — restarting timecode"
+                                    "and enabling GO"
+                                )
+                                self.go_offset = 0
+                            else:
+                                Logger.info("All required nodes armed — enabling GO")
+                            self.set_status("armed", "yes")
+                            self._cancel_arm_watchdog()
         elif operation.target == "nextcue":
-            nextcue_id = operation.data.get("nextcue", "") if operation.data else ""
-            self.set_status("nextcue", nextcue_id)
-            Logger.info(f'Next cue updated: {nextcue_id or "(none)"}')
+            # 1amfwm7k6dv: the controller owns the standby cue. An older
+            # node still says where its own pointer is; it is not taken.
+            Logger.debug(
+                f"nextcue status from {operation.sender} not taken: "
+                f"{operation.data!r}"
+            )
         elif operation.target == "cue_enabled":
-            cue_id = operation.data.get("cue_id") if operation.data else None
-            enabled = operation.data.get("enabled", True) if operation.data else True
-            if cue_id and cue_id in self.cue_enabled_status:
-                self.cue_enabled_status[cue_id] = enabled
-                self._broadcast_cue_enabled(cue_id, enabled)
-                Logger.info(f"Cue {cue_id} enabled status updated from node: {enabled}")
+            self._take_flag_report(operation)
         elif operation.target == "audiomixer_status":
             # Authoritative mixer gain snapshot from a node (sent on mixer
             # startup / after reset_volumes). This is the ONLY node-sourced feed
@@ -703,6 +849,45 @@ class ControllerEngine(BaseEngine):
             self._note_node_latency(operation.sender, data.get("out_latency_ms"))
         else:
             Logger.debug(f"Unknown status target: {operation.target}")
+
+    def _take_flag_report(self, operation: NodeOperation) -> None:
+        """A node reports that an ActionCue changed a cue's flag (1amfwm7k6dv,
+        F5). Taken only from this box's own node engine (D9), for the load
+        held, if no UI toggle of that cue was made after the one the node
+        had applied (``after``), and if it is newer than the last report
+        taken for that cue (``c``). Then the table, the cue object and the
+        UI. Anything else is dropped: an older node's answer to a toggle, a
+        report of another load, one a later click overrides."""
+        data = operation.data if isinstance(operation.data, dict) else {}
+        cue_id = str(data.get("cue_id") or "")
+        sender = operation.sender
+        why = None
+        with self._standby_lock:
+            token = self._load_token
+            cue = self._cues.get(cue_id)
+            after, count = data.get("after"), data.get("c")
+            if sender != self._controller_uuid():
+                why = "not from this box's own node engine"
+            elif token is None or data.get("load") != token:
+                why = "not for the load held"
+            elif cue is None or cue_id not in self.cue_enabled_status:
+                why = "cue not in the loaded project"
+            elif not isinstance(after, int) or not isinstance(count, int):
+                why = "no toggle number or count"
+            elif after < self._toggle_n.get(cue_id, 0):
+                why = "a UI toggle made after it has the last word"
+            elif count <= self._report_c.get(cue_id, 0):
+                why = "an older report"
+            else:
+                enabled = bool(data.get("enabled", True))
+                self._report_c[cue_id] = count
+                self.cue_enabled_status[cue_id] = enabled
+                cue.enabled = enabled
+                self._broadcast_cue_enabled(cue_id, enabled)
+        if why is not None:
+            Logger.info(f"Flag report for cue {cue_id} from {sender} not taken: {why}")
+        else:
+            Logger.info(f"Cue {cue_id} enabled status updated from node: {enabled}")
 
     def _note_node_latency(self, node: str, ms) -> None:
         """Keep the per-node maximum of out_latency_ms for this load."""
@@ -1442,44 +1627,80 @@ class ControllerEngine(BaseEngine):
 
     def _clear_playback_state(self):
         """
-        Clear runtime playback tracking: timestamps, timecode, armed, nextcue.
+        Clear runtime playback tracking: timestamps, the UI's timecode, and
+        the timecode itself.
 
-        Also clears the per-node armed accumulator. The
-        _required_nodes / _adopted_nodes snapshots stay — they belong to
-        the loaded project, not playback state, and get recomputed on the
-        next load_project. unload_project clears them explicitly.
+        1amfwm7k6dv: what a load, a STOP and an unload decide -- armed=no,
+        nobody counted as armed, no watchdog, the standby cue, "stop the
+        timecode" -- is decided in their hold of _standby_lock (_close_go,
+        _set_standby, _want_timecode). This runs after that hold, outside
+        it: stopping the MTC master waits.
         """
         self._cue_broadcast_timestamps.clear()
         self._last_timecode_second = -1
         self._broadcast_status("timecode", 0)
-        self.set_status("armed", "no")
-        self.set_status("nextcue", "")
-        self.stop_timecode()
-        # Clear THIS process's 24h MTC wrap accumulator on the project transition.
-        # ControllerEngine inherits BaseEngine directly (NOT NodeEngine), so it
-        # does not go through _load_project_inner — its own MtcListener must be
-        # reset here, co-orchestrated with stop_timecode above. (Plan 4)
-        if self.mtc_listener is not None:
-            self.mtc_listener.reset_24h_state()
-        with self._cluster_lock:
-            self._armed_nodes.clear()
-        self._cancel_arm_watchdog()
+        self._apply_timecode()
 
     #########################
     # Project management
     #########################
 
-    def load_project(self, project_name, context=None, deploy_only=False):
-        # Don't allow loading while script is running
-        if self.get_status("running") == "yes":
-            Logger.warning(
-                f"Cannot load project {project_name} while script is running."
-                f"Stop first."
-            )
-            return False
+    def _refuse_load(self, project_name, why, context, deploy_only) -> bool:
+        """Refuse a load with one sentence, and return False.
 
-        Logger.info(f"Loading project {project_name}")
-        self._bump_run_seq("load")
+        The editor waits for a reply to its request: it gets this sentence
+        as an error, once (no raise: editor_command_callback's except would
+        prefix the text with the exception's class and log it as an ERROR).
+        The OSC load (deploy_project) has no context: nobody waits for a
+        reply, and the pending editor request is another command's, so it is
+        left alone. Called outside _standby_lock: the reply waits for its
+        send.
+        """
+        msg = f"Cannot load project {project_name}{why}"
+        Logger.warning(msg)
+        if context is not None:
+            request_uuid = self.get_editor_request()
+            self.set_editor_request("")
+            self.error_to_editor(
+                context,
+                value=msg,
+                request_uuid=request_uuid,
+                action="project_deploy" if deploy_only else "project_ready",
+            )
+        return False
+
+    def load_project(self, project_name, context=None, deploy_only=False):
+        run = object()
+        refused = None
+        with self._standby_lock:
+            if self.get_status("running") == "yes":
+                refused = " while running. Stop playback first."
+            elif self._load_run is not None:
+                # The editor's loads and unloads come one at a time; this is
+                # the OSC load path crossing one of them.
+                refused = ": another load or unload is in progress."
+            else:
+                Logger.info(f"Loading project {project_name}")
+                # From here until the table is made there is no token, no
+                # table and no standby cue, and GO is closed: a GO, a toggle,
+                # a selection or a node's report in between finds nothing of
+                # the previous project to act on.
+                self._load_run = run
+                self._bump_run_seq("load")
+                self._close_go()
+                self._forget_flags()
+                self._set_standby(None, "load")
+                self._want_timecode("stop")
+        if refused is not None:
+            return self._refuse_load(project_name, refused, context, deploy_only)
+        try:
+            return self._load_project_run(project_name, context, deploy_only)
+        finally:
+            with self._standby_lock:
+                if self._load_run is run:
+                    self._load_run = None
+
+    def _load_project_run(self, project_name, context, deploy_only):
         self._clear_playback_state()
         self._reset_node_latency()
         self.reset_script()
@@ -1538,6 +1759,10 @@ class ControllerEngine(BaseEngine):
         Logger.info(f"Script from {project_name} loaded")
         self.script.unix_name = project_name
 
+        # 1amfwm7k6dv: the controller walks the links (the standby cue after
+        # a GO), so its script is linked as a node's is; nothing is armed.
+        cues = self.link_script()
+
         # Initialise per-cue status: every cue starts as unplayed (0).
         # Broadcasts one WS message per cue so the UI can populate its cue
         # list.
@@ -1547,10 +1772,19 @@ class ControllerEngine(BaseEngine):
         Logger.info(f"Cue status initialised for {len(self.cue_status)} cues")
 
         # Initialise per-cue enabled status from XML (resets show-time
-        # overrides).
-        self.cue_enabled_status = self._collect_cue_enabled(self.script.cuelist)
-        for cid, enabled in self.cue_enabled_status.items():
-            self._broadcast_cue_enabled(cid, enabled)
+        # overrides). 1amfwm7k6dv: one hold mints the load's token (F1) and
+        # makes the table, the numbers and the standby cue, the first
+        # enabled cue of the script. From here toggles and selections are
+        # taken for this load.
+        with self._standby_lock:
+            self._load_token = uuid4().hex
+            self._cues = cues
+            self._toggle_n = {}
+            self._report_c = {}
+            self.cue_enabled_status = self._collect_cue_enabled(self.script.cuelist)
+            for cid, enabled in self.cue_enabled_status.items():
+                self._broadcast_cue_enabled(cid, enabled)
+            self._set_standby(chain_pass.first_enabled(self.script.cuelist), "load")
         Logger.info(
             f"Cue enabled status initialised for {len(self.cue_enabled_status)} cues"
         )
@@ -1578,13 +1812,24 @@ class ControllerEngine(BaseEngine):
         # is in place by the time nodes start sending armed_ready.
         self._resolve_cluster_state()
 
-        # Forward load command to NodeEngine via NNG (nodes will arm cues)
-        self._forward_load_to_nodes(project_name)
+        # Timecode starts on load; runs until next load or engine shutdown.
+        # 1amfwm7k6dv: decided and started BEFORE the load command is
+        # queued, and only here for a load: a node's armed_ready, which can
+        # arrive as soon as the command is out, finds it playing and does
+        # not start it again (a second start would pause it).
+        with self._standby_lock:
+            self._want_timecode("play")
+        self._apply_timecode()
 
-        # Timecode starts on load; runs until next load or engine shutdown
-        self.start_timecode()
-        # Enable mtc_callback → on_timecode_change → broadcast
-        self.go_offset = 0
+        # Forward load command to NodeEngine via NNG (nodes will arm cues),
+        # with the token and the standby cue as they are in this hold: a
+        # selection or a toggle made before it rode the table or is named
+        # here, one made after it is queued behind the load command.
+        with self._standby_lock:
+            # Enable mtc_callback → on_timecode_change → broadcast
+            self.go_offset = 0
+            self._load_sent = True
+            self._forward_load_to_nodes(project_name)
 
         # armed=yes is NOT set here -- it's set when NodeEngine reports
         # armed_ready via status_operation_callback, ensuring cues are actually
@@ -1607,6 +1852,33 @@ class ControllerEngine(BaseEngine):
 
         if not self.script:
             Logger.warning("No script loaded, cannot process GO command.")
+            return
+
+        # R1 (test knob, inert in production): the press lands on a set
+        # phase of its MTC frame. Before the hold: it waits (1amfwm7k6dv).
+        if self.mtc_listener is not None and self.mtc_listener.is_receiving():
+            test_knobs.wait_for_phase(self._interpolated_mtc_ms)
+
+        # 1amfwm7k6dv: one hold decides the cue this GO starts and the
+        # standby cue it leaves, and queues the GO: a selection, a toggle, a
+        # STOP or another GO is wholly before it or wholly after it, here
+        # and on every node.
+        with self._standby_lock:
+            return self._go_script_held(value)
+
+    def _go_script_held(self, value):
+        if self.get_status("armed") != "yes":
+            Logger.warning("Cues not armed. GO not available.")
+            return
+
+        if not self.script:
+            Logger.warning("No script loaded, cannot process GO command.")
+            return
+
+        cue = self._standby
+        if cue is None:
+            # D2: nothing to start; no GO is sent and nothing changes.
+            Logger.info("No more cues. Press STOP to restart.")
             return
 
         self.set_status("running", "yes")
@@ -1639,11 +1911,23 @@ class ControllerEngine(BaseEngine):
         # fallback (S0-13): seeds are never led.
         lead = self._go_lead_ms()
         go_value = {"run_seq": self._run_seq, "lead_ms": round(lead, 3)}
+        # 1amfwm7k6dv: the GO names the cue it starts and the standby cue it
+        # leaves ("" for none). If the walk fails the GO goes out without
+        # ``next`` (each node walks from the named cue itself) and the
+        # controller's standby cue stays where it is, with an ERROR.
+        go_value["cue"] = str(cue.id)
+        try:
+            after = chain_pass.standby_after(cue)
+        except Exception as e:
+            Logger.error(
+                f"GO on {cue.id}: the standby cue after it could not be "
+                f"worked out ({e}); it stays on {cue.id}"
+            )
+        else:
+            go_value["next"] = str(after.id) if after is not None else ""
+            self._set_standby(after, "go")
         if self.mtc_listener is not None:
             if self.mtc_listener.is_receiving():
-                # R1 (test knob, inert in production): the press lands on a
-                # set phase of its MTC frame.
-                test_knobs.wait_for_phase(self._interpolated_mtc_ms)
                 now = self._interpolated_mtc_ms()
                 anchor = go_lead.ceil_frame(now + lead)
                 go_value["go_mtc_ms"] = anchor
@@ -1727,10 +2011,27 @@ class ControllerEngine(BaseEngine):
 
     def _setnextcue_handler(self, value):
         """
-        Handle setnextcue from UI — forward to NodeEngine which owns the
-        pointer.
+        Handle setnextcue from UI.
+
+        1amfwm7k6dv: the controller owns the standby cue. The id is
+        lower-cased (script ids are), refused with a WARNING when no project
+        is loaded or the id is not one of its cues, else it becomes the
+        standby cue and is queued to the nodes in the same hold. While a
+        load has not sent its command yet nothing is queued: the load
+        command names the standby cue itself.
         """
-        self._forward_command_to_nodes("/engine/command/setnextcue", value)
+        cue_id = str(value).strip().lower() if value else ""
+        with self._standby_lock:
+            cue = self._cues.get(cue_id) if self._load_token is not None else None
+            if cue is None:
+                Logger.warning(
+                    f"setnextcue refused: {value!r} is not a cue of the loaded "
+                    "project"
+                )
+                return
+            self._set_standby(cue, "selection")
+            if self._load_sent:
+                self._forward_command_to_nodes("/engine/command/setnextcue", cue_id)
 
     def _cue_enabled_handler(self, value):
         """Handle cue_enabled toggle from UI.
@@ -1751,20 +2052,29 @@ class ControllerEngine(BaseEngine):
         cue_id, enabled_str = parts
         enabled = enabled_str == "1"
 
-        if cue_id not in self.cue_enabled_status:
-            Logger.warning(f"cue_enabled: unknown cue_id {cue_id}")
-            return
-
-        self.cue_enabled_status[cue_id] = enabled
-        self._broadcast_cue_enabled(cue_id, enabled)
         # D31 (d), 1amfwm7jnqf: the controller's MTC at the send rides beside
         # the unchanged string; none when the listener is not receiving.
         sent_ms = self._toggle_send_time()
-        if sent_ms is None:
-            self._forward_command_to_nodes("/engine/command/cue_enabled", value)
-        else:
+        # 1amfwm7k6dv (F2): the controller owns the flag. One hold numbers
+        # the toggle for its cue, writes the table and the cue object, tells
+        # the UI and queues it with the load's token: the nodes receive the
+        # toggles of a cue in the order of their numbers. It does not move
+        # the standby cue (D10).
+        with self._standby_lock:
+            cue = self._cues.get(cue_id) if self._load_token is not None else None
+            if cue is None or cue_id not in self.cue_enabled_status:
+                Logger.warning(f"cue_enabled: unknown cue_id {cue_id}")
+                return
+            number = self._toggle_n.get(cue_id, 0) + 1
+            self._toggle_n[cue_id] = number
+            self.cue_enabled_status[cue_id] = enabled
+            cue.enabled = enabled
+            self._broadcast_cue_enabled(cue_id, enabled)
+            extra = {"load": self._load_token, "n": number}
+            if sent_ms is not None:
+                extra["sent_ms"] = sent_ms
             self._forward_command_to_nodes(
-                "/engine/command/cue_enabled", value, extra={"sent_ms": sent_ms}
+                "/engine/command/cue_enabled", value, extra=extra
             )
         Logger.info(f'Cue {cue_id} {"enabled" if enabled else "disabled"}')
 
@@ -2119,23 +2429,36 @@ class ControllerEngine(BaseEngine):
         Handle STOP command - stop timecode, update status and forward to
         nodes.
         """
-        if self.get_status("running") != "yes":
-            Logger.info("Script not running, nothing to stop.")
-            return
+        # 1amfwm7k6dv: one hold ends the run, puts the standby cue back on
+        # the first enabled cue of the script (by the controller's flags)
+        # and queues the STOP, which names that cue: every node arms from it.
+        with self._standby_lock:
+            if self.get_status("running") != "yes":
+                Logger.info("Script not running, nothing to stop.")
+                return
 
-        self._bump_run_seq("stop")
-        self.go_offset = None
-        self.set_status("running", "no")
+            self._bump_run_seq("stop")
+            self.go_offset = None
+            self.set_status("running", "no")
+            self._close_go()
+            self._want_timecode("stop")
+            # The nodes re-arm now; watch it as a load is watched (869fhjdq5).
+            self._arm_arm_watchdog(what="Re-arm after STOP")
+            standby = chain_pass.first_enabled(getattr(self.script, "cuelist", None))
+            self._set_standby(standby, "stop")
+            self._forward_command_to_nodes(
+                "/engine/command/stop",
+                value,
+                extra={"standby": str(standby.id) if standby is not None else ""},
+            )
+
+        # Outside the hold: the timecode itself (stopping the master waits).
         self._clear_playback_state()
-        # The nodes re-arm now; watch it as a load is watched (869fhjdq5).
-        self._arm_arm_watchdog(what="Re-arm after STOP")
 
         # Reset all cue statuses to unplayed (0) and broadcast to UI.
         for cid in self.cue_status:
             self.cue_status[cid] = 0
             self._broadcast_cue_status(cid, 0, force=True)
-
-        self._forward_command_to_nodes("/engine/command/stop", value)
 
         Logger.info("STOP command processed - timecode stopped; nodes will re-arm")
         return True
@@ -2248,13 +2571,51 @@ class ControllerEngine(BaseEngine):
 
     def unload_project(self, value, context=None):
         """Unload the current project. Rejects if playback is running."""
-        if self.get_status("running") == "yes":
-            raise RuntimeError("Cannot unload while running. Stop playback first.")
-        self._bump_run_seq("unload")
+        # One hold forgets the load (no token, no table, no standby cue, GO
+        # closed) and queues the unload; the cleanup follows outside it, with
+        # the marker _load_run kept until it is over: a load that came in
+        # between would finish and then be wiped by this cleanup, the nodes
+        # holding the new project and the controller none. Refused while a
+        # load or another unload is in progress, as while running: the
+        # editor's loads and unloads come one at a time, so only the OSC load
+        # path can cross one.
+        run = object()
+        try:
+            with self._standby_lock:
+                if self.get_status("running") == "yes":
+                    raise RuntimeError(
+                        "Cannot unload while running. Stop playback first."
+                    )
+                if self._load_run is not None:
+                    raise RuntimeError(
+                        "Cannot unload while a load or an unload is in progress."
+                    )
+                self._load_run = run
+                self._bump_run_seq("unload")
+                self._close_go()
+                self._forget_flags()
+                self._set_standby(None, "unload")
+                self._want_timecode("stop")
+                # A real unload, not a STOP: a node's STOP re-arms the project
+                # it still holds (869fh8kef). The whole cluster must run this
+                # engine; an older node has no unload handler and keeps the
+                # project armed until the next load.
+                self._forward_command_to_nodes("/engine/command/unload", value)
+            return self._unload_project_run()
+        finally:
+            # Also when the hold itself raised after it set the marker: a
+            # marker left behind would refuse every load until a restart. A
+            # refused unload never set it, and leaves the other's alone.
+            with self._standby_lock:
+                if self._load_run is run:
+                    self._load_run = None
+
+    def _unload_project_run(self):
+        """The unload's cleanup, outside _standby_lock; unload_project keeps
+        its marker (_load_run) until this returns."""
         self._clear_playback_state()
         self.reset_script()
         self.cue_status = {}
-        self.cue_enabled_status = {}
         self.cue_names = {}
         self.set_status("load", "")
         # No project loaded → no required/adopted snapshot. Without this, a
@@ -2266,10 +2627,5 @@ class ControllerEngine(BaseEngine):
         self._reset_node_latency()
         self._clear_load_diagnosis()
         self.remove_show_lock_file()
-        # A real unload, not a STOP: a node's STOP re-arms the project it
-        # still holds (869fh8kef). The whole cluster must run this engine; an
-        # older node has no unload handler and keeps the project armed until
-        # the next load.
-        self._forward_command_to_nodes("/engine/command/unload", value)
         Logger.info("Project unloaded")
         return True

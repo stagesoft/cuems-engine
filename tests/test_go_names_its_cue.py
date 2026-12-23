@@ -70,6 +70,51 @@ def test_e1_a_selection_then_a_go_starts_the_selected_cue(named):
         assert [name for name, _ in receiver.ran] == ["setnextcue", "go"]
 
 
+def test_e2_a_node_that_owns_only_the_first_cue_does_not_start_it_again():
+    """A on one node, B and C on another; select B; three GOs. Before: the
+    third GO reached the nodes, and the one that owns only A (nothing of
+    its own had started, its pointer was none) started A."""
+    scripts = {"show": _abc(A={"n1"}, B={"n2"}, C={"n2"})}
+    with kit.cluster(scripts, nodes=("n1", "n2"), own_box="n1") as cl:
+        cl.load()
+        cl.controller._setnextcue_handler(kit.cue_id("B"))
+        for _ in range(3):
+            cl.controller.go_script(None)
+        assert cl.settle()
+
+        assert kit.names(cl.nodes["n1"].started) == []
+        assert kit.names(cl.nodes["n2"].started) == ["B", "C"]
+        gos = [value for name, value, _ in kit.forwarded(cl.controller) if name == "go"]
+        assert [(g.get("cue"), g.get("next")) for g in gos] == [
+            (kit.cue_id("B"), kit.cue_id("C")),
+            (kit.cue_id("C"), ""),
+        ]
+        assert cl.controller.get_status("nextcue") == ""
+        assert cl.controller.get_status("running") == "yes"
+
+
+def test_e3_a_toggle_that_crosses_a_go_leaves_one_cue_for_the_next_go():
+    """GO at A; B is disabled while that GO is on its way on one node; a
+    second GO. Before: the node that handled the GO first pointed at B, the
+    other, whose toggle came first, at C, and the second GO started B on
+    one and C on the other."""
+    scripts = {"show": _abc()}
+    with kit.cluster(scripts, nodes=("n1", "n2"), own_box="n1") as cl:
+        cl.load()
+        cl.receivers["n2"].hold("go")
+        cl.controller.go_script(None)
+        cl.controller._cue_enabled_handler(f"{kit.cue_id('B')} 0")
+        cl.receivers["n2"].release()
+        assert cl.settle()
+        cl.controller.go_script(None)
+        assert cl.settle()
+
+        assert kit.names(cl.nodes["n1"].entries) == ["A", "B"]
+        assert kit.names(cl.nodes["n2"].entries) == ["A", "B"]
+        assert cl.nodes["n1"].pointer.name == cl.nodes["n2"].pointer.name == "C"
+        assert cl.controller.get_status("nextcue") == kit.cue_id("C")
+
+
 def test_e4_a_go_counts_only_the_toggles_received_before_it():
     """GO, toggle, GO, all received before the first GO's turn. Before: the
     node kept one count for "the toggles before the last GO received", so
@@ -117,6 +162,36 @@ def test_e5_a_go_overtaken_by_a_stop_starts_nothing():
             "GO not started: a STOP, a load or an unload was received after it"
         ]
         assert [name for name, _ in receiver.ran] == ["go", "stop"]
+
+
+@pytest.mark.parametrize("post_go", ["go", "go_at_end"])
+def test_e6_a_chain_that_links_back_with_no_pause(post_go, caplog):
+    """A -> B -> A. Before: RecursionError in the node's pointer walk, after
+    the dispatch. The standby cue stays on the cue just started: another GO
+    starts the loop again (D6)."""
+
+    def show():
+        a, b = kit.cue("A", post_go), kit.cue("B", post_go)
+        script = kit.Script(a, b)
+        kit.aim(b, a)
+        return script
+
+    with kit.cluster({"show": show}) as cl:
+        node = cl.nodes["node-1"]
+        cl.load()
+        with caplog.at_level(logging.ERROR):
+            cl.controller.go_script(None)
+            assert cl.settle()
+            first = kit.forwarded(cl.controller)[-1]
+            cl.controller.go_script(None)
+            assert cl.settle()
+
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert [r.getMessage() for r in errors] == []
+        assert (first[1]["cue"], first[1]["next"]) == (kit.cue_id("A"), kit.cue_id("A"))
+        assert node.pointer.name == "A"
+        assert kit.names(node.started) == ["A", "A"]
+        assert cl.controller.get_status("nextcue") == kit.cue_id("A")
 
 
 # ---------------------------------------------------------------------------
@@ -190,3 +265,18 @@ def test_a_go_with_no_cue_starts_the_nodes_own_pointer():
         _run(node, "go", {"run_seq": 1, "lead_ms": 80.0})
         assert kit.names(node.started) == ["B"]
         assert node.pointer.name == "C"
+
+
+def test_a_node_reports_no_next_cue_of_its_own():
+    """The controller owns it: a load, a selection, a GO and a STOP send no
+    ``nextcue`` status."""
+    with kit.cluster({"show": _abc()}) as cl:
+        cl.load()
+        cl.controller._setnextcue_handler(kit.cue_id("B"))
+        cl.controller.go_script(None)
+        assert cl.settle()
+        cl.controller.stop_script("stop")
+        assert cl.settle()
+        sent = [op.target for op in cl.nodes["node-1"].sent]
+        assert "armed_ready" in sent and "nextcue" not in sent
+        assert cl.controller.get_status("nextcue") == kit.cue_id("A")

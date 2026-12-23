@@ -354,9 +354,12 @@ def test_adopted_uuids_reader_handles_python_bool(controller):
 # ─── State clearing ─────────────────────────────────────────────────────
 
 
-def test_clear_playback_state_resets_armed_set(controller):
+def test_a_stop_resets_the_armed_set(controller):
+    """1amfwm7k6dv: nobody counts as armed from the STOP's own hold (a load's
+    and an unload's too), not from _clear_playback_state after it."""
+    controller.set_status("running", "yes")
     controller._armed_nodes = {CONTROLLER_UUID, SLAVE_UUID}
-    controller._clear_playback_state()
+    controller.stop_script(None)
     assert controller._armed_nodes == set()
     # Required / adopted stay — they belong to the loaded project.
     assert controller._required_nodes == {CONTROLLER_UUID, SLAVE_UUID}

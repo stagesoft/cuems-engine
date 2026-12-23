@@ -184,6 +184,11 @@ def _controller(interp_clock):
     c.mtc_listener = MagicMock()
     c.mtc_listener.is_receiving.return_value = True
     c.mtc_listener.interpolated_ms.side_effect = interp_clock
+    # The standby cue a GO starts: a lone ``pause`` cue, none behind it.
+    c._init_standby_state()
+    c._standby = SimpleNamespace(
+        id="cue-a", enabled=True, post_go="pause", target=None, _target_object=None
+    )
     return c
 
 
