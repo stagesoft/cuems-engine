@@ -10963,7 +10963,13 @@ sets up an OSC client to control it.</p>
 <span class="normal">127</span>
 <span class="normal">128</span>
 <span class="normal">129</span>
-<span class="normal">130</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">VideoOutput</span><span class="p">:</span>
+<span class="normal">130</span>
+<span class="normal">131</span>
+<span class="normal">132</span>
+<span class="normal">133</span>
+<span class="normal">134</span>
+<span class="normal">135</span>
+<span class="normal">136</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">VideoOutput</span><span class="p">:</span>
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">name</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"name"</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">mapped_to</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"mapped_to"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
@@ -11007,16 +11013,21 @@ sets up an OSC client to control it.</p>
 <span class="w">        </span><span class="sd">"""Returns a uniform (s, s) that renders the media at its NATIVE pixel</span>
 <span class="sd">        size, clamped so the layer never exceeds this output's region.</span>
 
-<span class="sd">        The videocomposer base-renders each layer letterboxed against the whole</span>
-<span class="sd">        canvas (fills canvas height) and applies scale as quad geometry sampling</span>
-<span class="sd">        the source texture, so s = media_h/canvas_h reproduces the media 1:1 (no</span>
-<span class="sd">        resample, no stretch). The two clamp terms keep an oversized / wider-</span>
-<span class="sd">        aspect media inside this region instead of bleeding onto neighbouring</span>
-<span class="sd">        outputs:</span>
-<span class="sd">          - (region_w * media_h) / (media_w * canvas_h): clamp width to region</span>
-<span class="sd">          - region_h / canvas_h: clamp height to region</span>
-<span class="sd">        The min() is ESSENTIAL — for oversized media the media_h/canvas_h term</span>
+<span class="sd">        The videocomposer draws a layer at scale 1 fitted inside the whole</span>
+<span class="sd">        canvas, aspect kept, and applies scale as quad geometry sampling the</span>
+<span class="sd">        source texture. Its height at scale 1 is the canvas height, or less when</span>
+<span class="sd">        the media is wider than the canvas and the canvas width limits it:</span>
+<span class="sd">          base_h = min(canvas_h, canvas_w * media_h / media_w)</span>
+<span class="sd">        Dividing by canvas_h in that second case reduces the picture twice: a</span>
+<span class="sd">        16:9 clip on a 1024x768 canvas came out at 75 % (1amfwm7pyft).</span>
+<span class="sd">        s = media_h/base_h reproduces the media 1:1 (no resample, no stretch).</span>
+<span class="sd">        The two clamp terms keep an oversized / wider-aspect media</span>
+<span class="sd">        inside this region instead of bleeding onto neighbouring outputs:</span>
+<span class="sd">          - (region_w * media_h) / (media_w * base_h): clamp width to region</span>
+<span class="sd">          - region_h / base_h: clamp height to region</span>
+<span class="sd">        The min() is ESSENTIAL — for oversized media the media_h/base_h term</span>
 <span class="sd">        alone could be &gt; 1 and scale the layer UP, causing bleed. Do not remove it.</span>
+<span class="sd">        Same arithmetic as computeOutputFit (Native) in the videocomposer.</span>
 
 <span class="sd">        Falls back to the legacy region-height ratio when media dims are unknown</span>
 <span class="sd">        (ffprobe failed / non-video media). NOTE: that fallback reproduces the</span>
@@ -11024,15 +11035,16 @@ sets up an OSC client to control it.</p>
 <span class="sd">        logged at WARNING to make a silent re-bleed visible.</span>
 <span class="sd">        """</span>
         <span class="n">ch</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">canvas_height</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">ch</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">ch</span> <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">canvas_width</span><span class="p">:</span>
             <span class="k">return</span> <span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span>
         <span class="n">region_w</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">canvas_region</span><span class="p">[</span><span class="s2">"width"</span><span class="p">]</span>
         <span class="n">region_h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">canvas_region</span><span class="p">[</span><span class="s2">"height"</span><span class="p">]</span>
         <span class="k">if</span> <span class="n">media_w</span> <span class="ow">and</span> <span class="n">media_h</span><span class="p">:</span>
+            <span class="n">base_h</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">ch</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">canvas_width</span> <span class="o">*</span> <span class="n">media_h</span> <span class="o">/</span> <span class="n">media_w</span><span class="p">)</span>
             <span class="n">s</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span>
-                <span class="n">media_h</span> <span class="o">/</span> <span class="n">ch</span><span class="p">,</span>
-                <span class="p">(</span><span class="n">region_w</span> <span class="o">*</span> <span class="n">media_h</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="n">media_w</span> <span class="o">*</span> <span class="n">ch</span><span class="p">),</span>
-                <span class="n">region_h</span> <span class="o">/</span> <span class="n">ch</span><span class="p">,</span>
+                <span class="n">media_h</span> <span class="o">/</span> <span class="n">base_h</span><span class="p">,</span>
+                <span class="p">(</span><span class="n">region_w</span> <span class="o">*</span> <span class="n">media_h</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="n">media_w</span> <span class="o">*</span> <span class="n">base_h</span><span class="p">),</span>
+                <span class="n">region_h</span> <span class="o">/</span> <span class="n">base_h</span><span class="p">,</span>
             <span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="n">s</span> <span class="o">=</span> <span class="n">region_h</span> <span class="o">/</span> <span class="n">ch</span>
@@ -11101,13 +11113,7 @@ edit-mode OSC handlers.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/players/VideoPlayer.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">113</span>
-<span class="normal">114</span>
-<span class="normal">115</span>
-<span class="normal">116</span>
-<span class="normal">117</span>
-<span class="normal">118</span>
-<span class="normal">119</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">119</span>
 <span class="normal">120</span>
 <span class="normal">121</span>
 <span class="normal">122</span>
@@ -11118,7 +11124,13 @@ edit-mode OSC handlers.</p>
 <span class="normal">127</span>
 <span class="normal">128</span>
 <span class="normal">129</span>
-<span class="normal">130</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">apply_config</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">video_client</span><span class="p">:</span> <span class="n">VideoClient</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">130</span>
+<span class="normal">131</span>
+<span class="normal">132</span>
+<span class="normal">133</span>
+<span class="normal">134</span>
+<span class="normal">135</span>
+<span class="normal">136</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">apply_config</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">video_client</span><span class="p">:</span> <span class="n">VideoClient</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    No-op: videocomposer reads display config from display.conf at startup.</span>
 
@@ -11215,16 +11227,21 @@ correct FBO position after the renderer's negation.</p>
 
         <p>Returns a uniform (s, s) that renders the media at its NATIVE pixel
 size, clamped so the layer never exceeds this output's region.</p>
-<p>The videocomposer base-renders each layer letterboxed against the whole
-canvas (fills canvas height) and applies scale as quad geometry sampling
-the source texture, so s = media_h/canvas_h reproduces the media 1:1 (no
-resample, no stretch). The two clamp terms keep an oversized / wider-
-aspect media inside this region instead of bleeding onto neighbouring
-outputs:
-  - (region_w * media_h) / (media_w * canvas_h): clamp width to region
-  - region_h / canvas_h: clamp height to region
-The min() is ESSENTIAL — for oversized media the media_h/canvas_h term
-alone could be &gt; 1 and scale the layer UP, causing bleed. Do not remove it.</p>
+<p>The videocomposer draws a layer at scale 1 fitted inside the whole
+canvas, aspect kept, and applies scale as quad geometry sampling the
+source texture. Its height at scale 1 is the canvas height, or less when
+the media is wider than the canvas and the canvas width limits it:
+  base_h = min(canvas_h, canvas_w * media_h / media_w)
+Dividing by canvas_h in that second case reduces the picture twice: a
+16:9 clip on a 1024x768 canvas came out at 75 % (1amfwm7pyft).
+s = media_h/base_h reproduces the media 1:1 (no resample, no stretch).
+The two clamp terms keep an oversized / wider-aspect media
+inside this region instead of bleeding onto neighbouring outputs:
+  - (region_w * media_h) / (media_w * base_h): clamp width to region
+  - region_h / base_h: clamp height to region
+The min() is ESSENTIAL — for oversized media the media_h/base_h term
+alone could be &gt; 1 and scale the layer UP, causing bleed. Do not remove it.
+Same arithmetic as computeOutputFit (Native) in the videocomposer.</p>
 <p>Falls back to the legacy region-height ratio when media dims are unknown
 (ffprobe failed / non-video media). NOTE: that fallback reproduces the
 original overflow for an output whose aspect != media aspect, so it is
@@ -11272,22 +11289,33 @@ logged at WARNING to make a silent re-bleed visible.</p>
 <span class="normal">108</span>
 <span class="normal">109</span>
 <span class="normal">110</span>
-<span class="normal">111</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_layer_scale</span><span class="p">(</span>
+<span class="normal">111</span>
+<span class="normal">112</span>
+<span class="normal">113</span>
+<span class="normal">114</span>
+<span class="normal">115</span>
+<span class="normal">116</span>
+<span class="normal">117</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_layer_scale</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span> <span class="n">media_w</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span> <span class="n">media_h</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="nb">float</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Returns a uniform (s, s) that renders the media at its NATIVE pixel</span>
 <span class="sd">    size, clamped so the layer never exceeds this output's region.</span>
 
-<span class="sd">    The videocomposer base-renders each layer letterboxed against the whole</span>
-<span class="sd">    canvas (fills canvas height) and applies scale as quad geometry sampling</span>
-<span class="sd">    the source texture, so s = media_h/canvas_h reproduces the media 1:1 (no</span>
-<span class="sd">    resample, no stretch). The two clamp terms keep an oversized / wider-</span>
-<span class="sd">    aspect media inside this region instead of bleeding onto neighbouring</span>
-<span class="sd">    outputs:</span>
-<span class="sd">      - (region_w * media_h) / (media_w * canvas_h): clamp width to region</span>
-<span class="sd">      - region_h / canvas_h: clamp height to region</span>
-<span class="sd">    The min() is ESSENTIAL — for oversized media the media_h/canvas_h term</span>
+<span class="sd">    The videocomposer draws a layer at scale 1 fitted inside the whole</span>
+<span class="sd">    canvas, aspect kept, and applies scale as quad geometry sampling the</span>
+<span class="sd">    source texture. Its height at scale 1 is the canvas height, or less when</span>
+<span class="sd">    the media is wider than the canvas and the canvas width limits it:</span>
+<span class="sd">      base_h = min(canvas_h, canvas_w * media_h / media_w)</span>
+<span class="sd">    Dividing by canvas_h in that second case reduces the picture twice: a</span>
+<span class="sd">    16:9 clip on a 1024x768 canvas came out at 75 % (1amfwm7pyft).</span>
+<span class="sd">    s = media_h/base_h reproduces the media 1:1 (no resample, no stretch).</span>
+<span class="sd">    The two clamp terms keep an oversized / wider-aspect media</span>
+<span class="sd">    inside this region instead of bleeding onto neighbouring outputs:</span>
+<span class="sd">      - (region_w * media_h) / (media_w * base_h): clamp width to region</span>
+<span class="sd">      - region_h / base_h: clamp height to region</span>
+<span class="sd">    The min() is ESSENTIAL — for oversized media the media_h/base_h term</span>
 <span class="sd">    alone could be &gt; 1 and scale the layer UP, causing bleed. Do not remove it.</span>
+<span class="sd">    Same arithmetic as computeOutputFit (Native) in the videocomposer.</span>
 
 <span class="sd">    Falls back to the legacy region-height ratio when media dims are unknown</span>
 <span class="sd">    (ffprobe failed / non-video media). NOTE: that fallback reproduces the</span>
@@ -11295,15 +11323,16 @@ logged at WARNING to make a silent re-bleed visible.</p>
 <span class="sd">    logged at WARNING to make a silent re-bleed visible.</span>
 <span class="sd">    """</span>
     <span class="n">ch</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">canvas_height</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">ch</span><span class="p">:</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">ch</span> <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">canvas_width</span><span class="p">:</span>
         <span class="k">return</span> <span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span>
     <span class="n">region_w</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">canvas_region</span><span class="p">[</span><span class="s2">"width"</span><span class="p">]</span>
     <span class="n">region_h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">canvas_region</span><span class="p">[</span><span class="s2">"height"</span><span class="p">]</span>
     <span class="k">if</span> <span class="n">media_w</span> <span class="ow">and</span> <span class="n">media_h</span><span class="p">:</span>
+        <span class="n">base_h</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">ch</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">canvas_width</span> <span class="o">*</span> <span class="n">media_h</span> <span class="o">/</span> <span class="n">media_w</span><span class="p">)</span>
         <span class="n">s</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span>
-            <span class="n">media_h</span> <span class="o">/</span> <span class="n">ch</span><span class="p">,</span>
-            <span class="p">(</span><span class="n">region_w</span> <span class="o">*</span> <span class="n">media_h</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="n">media_w</span> <span class="o">*</span> <span class="n">ch</span><span class="p">),</span>
-            <span class="n">region_h</span> <span class="o">/</span> <span class="n">ch</span><span class="p">,</span>
+            <span class="n">media_h</span> <span class="o">/</span> <span class="n">base_h</span><span class="p">,</span>
+            <span class="p">(</span><span class="n">region_w</span> <span class="o">*</span> <span class="n">media_h</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="n">media_w</span> <span class="o">*</span> <span class="n">base_h</span><span class="p">),</span>
+            <span class="n">region_h</span> <span class="o">/</span> <span class="n">base_h</span><span class="p">,</span>
         <span class="p">)</span>
     <span class="k">else</span><span class="p">:</span>
         <span class="n">s</span> <span class="o">=</span> <span class="n">region_h</span> <span class="o">/</span> <span class="n">ch</span>
