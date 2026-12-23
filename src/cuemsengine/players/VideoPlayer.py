@@ -75,16 +75,21 @@ class VideoOutput:
         """Returns a uniform (s, s) that renders the media at its NATIVE pixel
         size, clamped so the layer never exceeds this output's region.
 
-        The videocomposer base-renders each layer letterboxed against the whole
-        canvas (fills canvas height) and applies scale as quad geometry sampling
-        the source texture, so s = media_h/canvas_h reproduces the media 1:1 (no
-        resample, no stretch). The two clamp terms keep an oversized / wider-
-        aspect media inside this region instead of bleeding onto neighbouring
-        outputs:
-          - (region_w * media_h) / (media_w * canvas_h): clamp width to region
-          - region_h / canvas_h: clamp height to region
-        The min() is ESSENTIAL — for oversized media the media_h/canvas_h term
+        The videocomposer draws a layer at scale 1 fitted inside the whole
+        canvas, aspect kept, and applies scale as quad geometry sampling the
+        source texture. Its height at scale 1 is the canvas height, or less when
+        the media is wider than the canvas and the canvas width limits it:
+          base_h = min(canvas_h, canvas_w * media_h / media_w)
+        Dividing by canvas_h in that second case reduces the picture twice: a
+        16:9 clip on a 1024x768 canvas came out at 75 % (1amfwm7pyft).
+        s = media_h/base_h reproduces the media 1:1 (no resample, no stretch).
+        The two clamp terms keep an oversized / wider-aspect media
+        inside this region instead of bleeding onto neighbouring outputs:
+          - (region_w * media_h) / (media_w * base_h): clamp width to region
+          - region_h / base_h: clamp height to region
+        The min() is ESSENTIAL — for oversized media the media_h/base_h term
         alone could be > 1 and scale the layer UP, causing bleed. Do not remove it.
+        Same arithmetic as computeOutputFit (Native) in the videocomposer.
 
         Falls back to the legacy region-height ratio when media dims are unknown
         (ffprobe failed / non-video media). NOTE: that fallback reproduces the
@@ -92,15 +97,16 @@ class VideoOutput:
         logged at WARNING to make a silent re-bleed visible.
         """
         ch = self.canvas_height
-        if not ch:
+        if not ch or not self.canvas_width:
             return (1.0, 1.0)
         region_w = self.canvas_region["width"]
         region_h = self.canvas_region["height"]
         if media_w and media_h:
+            base_h = min(ch, self.canvas_width * media_h / media_w)
             s = min(
-                media_h / ch,
-                (region_w * media_h) / (media_w * ch),
-                region_h / ch,
+                media_h / base_h,
+                (region_w * media_h) / (media_w * base_h),
+                region_h / base_h,
             )
         else:
             s = region_h / ch
