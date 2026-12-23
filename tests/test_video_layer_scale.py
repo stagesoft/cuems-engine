@@ -87,12 +87,14 @@ def test_picture_never_leaves_its_region(canvas, media):
         assert height <= region[3] + 0.01
 
 
-@pytest.mark.parametrize("canvas", [HD, (3840, 1080), (5760, 2160)])
-def test_scale_is_unchanged_on_a_canvas_as_wide_as_the_media(canvas):
+@pytest.mark.parametrize("canvas", [(3840, 1080), (5760, 1080), (5760, 2160)])
+@pytest.mark.parametrize("media", [HD, (1920, 804), (1280, 720), (1366, 768)])
+def test_scale_is_unchanged_on_a_canvas_as_wide_as_the_media(canvas, media):
     """Same float as before the fix, not just a close one: the engine sends it."""
+    (w, h), ch = media, canvas[1]
+    before = min(h / ch, (1920 * h) / (w * ch), 1080 / ch)
     region = (0, 0, 1920, 1080)
-    before = min(1080 / canvas[1], (1920 * 1080) / (1920 * canvas[1]), 1080 / canvas[1])
-    assert output(canvas, region).get_layer_scale(*HD) == (before, before)
+    assert output(canvas, region).get_layer_scale(w, h) == (before, before)
 
 
 def test_unknown_media_dimensions_keep_the_region_height_ratio():
