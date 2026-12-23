@@ -627,6 +627,14 @@ class BaseEngine(SignalEngine):
         """
         Review all the items recursively to update target uuids and objects
         and to load all the "loaded" flagged
+
+        ``standby`` (1amfwm7k6dv), for the script's own list only: the cue the
+        load or STOP command names as the standby cue, or None when it names
+        none. The list is then armed from that cue and not from its own first
+        enabled cue: the cue the next GO starts is the controller's choice.
+        A named cue that is disabled and ``go`` arms the first local enabled
+        cue of its chain; one that is disabled and ``pause`` arms nothing
+        (the GO on it plays nothing, and its lookahead arms what follows).
         """
 
         if not self.script:
@@ -676,11 +684,11 @@ class BaseEngine(SignalEngine):
         # entire chain. For go_at_end chains, only 2 cues with meaningful
         # duration are armed, saving resources for large projects.
         if cuelist.contents:
-            first_cue = None
-            for c in cuelist.contents:
-                if chain_pass.cue_enabled(c):
-                    first_cue = c
-                    break
+            if standby is not self.OWN_FIRST:
+                # 1amfwm7k6dv: the standby cue the command names (or none).
+                first_cue = standby
+            else:
+                first_cue = chain_pass.first_enabled(cuelist)
             # If the cuelist's first cue isn't ours, walk the post_go='go'
             # chain
             # to find our first local cue — same shape as NodeEngine.go_script.

@@ -591,7 +591,6 @@ class SimNode:
             node_id=self.name,
             add_cue=lambda *a, **k: None,
             remove_cue=lambda *a, **k: None,
-            update_nextcue=lambda *a, **k: None,
             send_operation=lambda *a, **k: None,
             send_operation_nowait=lambda *a, **k: None,
         )
@@ -623,7 +622,6 @@ class SimNode:
             node._flag_home = chain_pass.hold(self.script.cuelist, None)
         node.set_status = lambda *a, **k: None
         node.get_status = lambda *a, **k: None
-        node._broadcast_nextcue = lambda *a, **k: None
         node._notify_cue_enabled = lambda *a, **k: None
         node._notify_armed_ready = lambda *a, **k: None
         node._prearm_after_advance = lambda *a, **k: None
@@ -679,9 +677,10 @@ class SimNode:
     # -- the bus ----------------------------------------------------------------
     def bus(self, name, value, sent_ms):
         if name == "go_entry":
-            # an operator GO on a named cue: setnextcue, then the GO
-            self.node.next_cue_pointer = self.script.by_name[value["entry"]]
-            name, value = "go", value["go"]
+            # an operator GO on a named cue: the GO carries the cue it starts
+            # (1amfwm7k6dv); the node's own pointer is not touched.
+            entry = self.script.by_name[value["entry"]]
+            name, value = "go", {**value["go"], "cue": str(entry.id)}
         rec = None
         try:
             rec = self.node._on_command_received(name, value, sent_ms=sent_ms)

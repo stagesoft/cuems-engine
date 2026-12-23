@@ -71,6 +71,43 @@ def _kept_lines(log):
 # ---------------------------------------------------------------------------
 
 
+def test_a_toggle_received_before_its_load_command_is_applied_before_the_arm():
+    """The load names B, a ``pause`` cue, as the standby cue: disabled by
+    the kept toggle before anything is armed, it arms nothing."""
+    with kit.node(scripts={"show": _show()}) as node:
+        with node.log() as log:
+            _receive(node, _toggle(n=1), _load(standby="B"))
+            assert _kept_lines(log) == [f"Cue {B} set to disabled (kept for this load)"]
+        assert _flag(node) is False
+        assert node.armed() == ["show-top"]
+        assert node.engine._flag_home.n == {B: 1}
+        assert node.engine._kept == {}
+        assert _answers(node) == []
+
+
+def test_a_toggle_received_while_its_script_is_being_read_is_applied_before_the_arm():
+    reading, read = threading.Event(), threading.Event()
+    make = _show()
+
+    def slow():
+        reading.set()
+        assert read.wait(5)
+        return make()
+
+    with kit.node(scripts={"show": slow}) as node:
+        receiver = kit.Receiver(node)
+        receiver.receive(_load(standby="B"))
+        assert reading.wait(5)
+        receiver.receive(_toggle(n=1))
+        read.set()
+        assert receiver.done()
+        receiver.close()
+        assert _flag(node) is False
+        assert node.armed() == ["show-top"]
+        assert node.engine._flag_home.n == {B: 1}
+        assert _answers(node) == []
+
+
 def test_a_toggle_for_the_script_held_is_applied_at_its_receipt():
     """Not at its turn: the command thread is held. It is not answered: the
     controller owns the flag and has told the UI."""

@@ -188,7 +188,6 @@ def _node(cue, mtc_ms=10_000.0, relay=None, running=False):
     # "a pass runs" (the WARNINGs below are said only then): a GO owns a cue.
     node.ongoing_cue = cue if running else None
     node._notify_cue_enabled = MagicMock()
-    node._broadcast_nextcue = MagicMock()
     node._cancel_stop_project_watchdog = MagicMock()
     return node
 

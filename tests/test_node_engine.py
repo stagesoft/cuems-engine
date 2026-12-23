@@ -88,7 +88,6 @@ def _make_node(script_cue="unset", next_cue_pointer=None):
         node.script = MagicMock()
         node.script.find.return_value = None if script_cue == "unset" else script_cue
     node._notify_cue_enabled = _MM()
-    node._broadcast_nextcue = _MM()
     return node
 
 
@@ -215,7 +214,10 @@ class TestApplyCueEnabledSideEffects:
             ch.retake.return_value = None
             node._apply_cue_enabled_side_effects(cue, False)
         assert node.next_cue_pointer is cue
-        node._broadcast_nextcue.assert_not_called()
+        # and the node sends no ``nextcue`` status (the controller owns it)
+        assert not [
+            c for c in ch.communications_thread.mock_calls if "nextcue" in str(c)
+        ]
 
     def test_disable_of_a_cue_a_pass_holds_retakes_it_and_does_not_disarm(self):
         """§3: retake is all a toggle does to a running pass; the cue it took
@@ -817,6 +819,7 @@ def _chain(*cues):
     which is what Cue.get_next_cue returns for a flat list."""
     for a, b in zip(cues, cues[1:]):
         a._target_object = b
+        a.target = b.id  # as a loaded script has it (1amfwm7k6dv)
     for i, c in enumerate(cues):
         nxt = None
         j = i

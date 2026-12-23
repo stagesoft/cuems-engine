@@ -1368,7 +1368,7 @@ class NodeEngine(BaseEngine):
         period_probe = self._start_loop_period_probe()
 
         # Prepare the script to be played (arms new cues)
-        self.ready_script(reason="load")
+        self.ready_script(reason="load", standby=self._named_standby())
         self._finish_loop_period_probe(period_probe)
 
         # Start cue dependencies
@@ -1382,9 +1382,6 @@ class NodeEngine(BaseEngine):
 
         # Notify Controller that arming is complete (GO button can go green)
         self._notify_armed_ready("arming after load")
-
-        # Broadcast initial nextcue to UI
-        self._broadcast_nextcue()
 
         return True
 
@@ -1429,6 +1426,26 @@ class NodeEngine(BaseEngine):
                     " (kept for this load)"
                 )
 
+    def _named_standby(self):
+        """The standby cue the load or STOP being run names: the cue, None
+        when it names none (``""``), or OWN_FIRST when the command carries no
+        ``standby`` (an older controller, or no record): this node's own
+        first enabled cue, as before."""
+        rec = self._rec
+        if rec is None or "standby" not in rec.data:
+            return self.OWN_FIRST
+        named = rec.data.get("standby")
+        if not named:
+            return None
+        cue = self.script.find(str(named)) if self.script else None
+        if cue is None:
+            Logger.error(
+                f"{rec.name} names the standby cue {named}, which is not in the "
+                "script: this node's own first enabled cue is used"
+            )
+            return self.OWN_FIRST
+        return cue
+
     def unload_project(self, value=None):
         """Unload the project: the teardown of a load, and nothing armed after.
 
@@ -1456,7 +1473,6 @@ class NodeEngine(BaseEngine):
         self._legacy_period = []
         self.set_status("load", "")
         self.remove_show_lock_file()
-        self._broadcast_nextcue()
         Logger.info(f"Project {name} unloaded")
         return True
 
@@ -1983,15 +1999,6 @@ class NodeEngine(BaseEngine):
     #########################
     # Nextcue
     #########################
-    def _broadcast_nextcue(self):
-        """Send the current next_cue_pointer UUID to the Controller via NNG."""
-        cue_id = self.next_cue_pointer.id if self.next_cue_pointer else ""
-        try:
-            CUE_HANDLER.communications_thread.update_nextcue(cue_id, timeout=0.1)
-            Logger.debug(f'Broadcast nextcue: {cue_id or "(none)"}')
-        except Exception as e:
-            Logger.warning(f"Could not broadcast nextcue: {e}")
-
     def _arm_with_enabled_guard(self, cue, project_gen: int, arm_epoch: int = None):
         """
         Arm a cue, and disarm it if it was disabled while arming.
@@ -2335,7 +2342,6 @@ class NodeEngine(BaseEngine):
                 daemon=True,
                 name=f"PreArm:{cue.id}",
             ).start()
-            self._broadcast_nextcue()
             Logger.info(f"Next cue overridden by UI: {value}")
         else:
             Logger.warning(f"setnextcue: cue {value} not found in script")
@@ -2585,11 +2591,14 @@ class NodeEngine(BaseEngine):
     #########################
     # Script logic
     #########################
-    def ready_script(self, reason: str = "ready_script"):
+    def ready_script(self, reason: str = "ready_script", standby=BaseEngine.OWN_FIRST):
         """Check if the script is ready to be played.
 
         ``reason`` is passed to disarm_all so its log names the caller
-        (``load``, ``stop``).
+        (``load``, ``stop``). ``standby`` (1amfwm7k6dv): the standby cue the
+        load or STOP command names (None: it names none); the script is armed
+        from it and the next cue points at it. Not given: this node's own
+        first enabled cue, as before.
         """
         if not self.script:
             Logger.warning("No script loaded, cannot process GO command.")
@@ -2609,10 +2618,13 @@ class NodeEngine(BaseEngine):
             # Report the reset so the UI reflects real (unity) gain.
             self._report_mixer_status()
 
-        self.initial_cuelist_process()
+        self.initial_cuelist_process(standby=standby)
 
-        # Set initial nextcue to the first enabled cue in the script
-        if self.script.cuelist.contents:
+        # The next cue: the one the command names, else the first enabled cue
+        # in the script.
+        if standby is not self.OWN_FIRST:
+            self.next_cue_pointer = standby
+        elif self.script.cuelist.contents:
             first_enabled = None
             for c in self.script.cuelist.contents:
                 if c.enabled:
@@ -2714,8 +2726,27 @@ class NodeEngine(BaseEngine):
             )
             self._go_note("overtaken")
             return
+        named = value.get("cue") if isinstance(value, dict) else None
+
         # Determine the cue to go
-        if not self.ongoing_cue:
+        if named is not None:
+            # The controller names the cue this GO starts: this node's own
+            # pointer is not read.
+            cue_to_go = self.script.find(str(named))
+            if cue_to_go is None:
+                Logger.error(
+                    f"GO names cue {named}, which is not in the loaded script: "
+                    "nothing started on this node"
+                )
+                self._go_note("cue not found")
+                return
+            if not self.ongoing_cue:
+                Logger.info(f"GO command received. Starting script {self.script.name}")
+            else:
+                Logger.info(
+                    f"GO command received. Advancing to next cue: {cue_to_go.id}"
+                )
+        elif not self.ongoing_cue:
             # First GO - use next_cue_pointer (may have been overridden by
             # setnextcue)
             cue_to_go = self.next_cue_pointer or self.script.cuelist.contents[0]
@@ -2755,8 +2786,7 @@ class NodeEngine(BaseEngine):
             # place and its line, and the pointer moves in lockstep with the
             # node that did play (a global sequence property).
             CUE_HANDLER.mint_pass(layout, GO_mtc, root)
-            self.next_cue_pointer = self._pointer_after(entry)
-            self._broadcast_nextcue()
+            self._next_cue_after_go(value, entry)
             Logger.info(
                 f'No local cue in post_go="go" chain from {entry.id}; '
                 f"nothing to play on this node. Advanced next cue to "
@@ -2795,43 +2825,33 @@ class NodeEngine(BaseEngine):
         Logger.info(f"Cue {first.id} started on main thread: {main_thread.name}")
 
         # Update next cue pointer (N2, D30)
-        self.next_cue_pointer = self._pointer_after(entry)
+        self._next_cue_after_go(value, entry)
         # Drift baseline; consumed by BaseEngine.timecode = mtc - go_offset.
         # GO_mtc is the LED anchor (869feynrj §4.5).
         self.go_offset = GO_mtc
-
-        # Broadcast nextcue to UI
-        self._broadcast_nextcue()
 
         Logger.info(
             f"Cue {first.id} started. Next cue:"
             f'{self.next_cue_pointer.id if self.next_cue_pointer else "none"}'
         )
 
-    @staticmethod
-    def _pointer_after(cue):
-        """The next-cue pointer after a GO on ``cue`` (N2, D30): the first
-        enabled cue behind Z, the first ``pause`` cue reached from ``cue``
-        along the links, through ``go`` and Auto-follow cues, enabled or
-        not. With Z enabled that is what Cue.get_next_cue() returns (a
-        nested CueList keeps its stepping); with Z disabled get_next_cue()
-        would walk on through it, so the walk is done here."""
-        z, walked = cue, 0
-        while (
-            z is not None
-            and getattr(z, "post_go", None) != "pause"
-            and getattr(z, "_target_object", None) is not None
-            and walked < 1024
-        ):
-            z = z._target_object
-            walked += 1
-        if z is None or chain_pass.cue_enabled(z):
-            return cue.get_next_cue()
-        nxt, walked = getattr(z, "_target_object", None), 0
-        while nxt is not None and not chain_pass.cue_enabled(nxt) and walked < 1024:
-            nxt = getattr(nxt, "_target_object", None)
-            walked += 1
-        return nxt
+    def _next_cue_after_go(self, value, entry) -> None:
+        """The next cue after a GO on ``entry`` (1amfwm7k6dv). The GO says it
+        (``next``: a cue id, or "" for none); a GO that does not (an older
+        controller) leaves the cue this node walks to itself (N2, D30,
+        chain_pass.standby_after). A selection or a STOP received after this
+        GO runs after it, and has the last word."""
+        if isinstance(value, dict) and "next" in value:
+            named = value.get("next")
+            nxt = self.script.find(str(named)) if named else None
+            if named and nxt is None:
+                Logger.error(
+                    f"GO names the next cue {named}, which is not in the loaded "
+                    "script: no next cue on this node"
+                )
+        else:
+            nxt = chain_pass.standby_after(entry)
+        self.next_cue_pointer = nxt
 
     # ---- R4 test knob: a cancel at start + offset, by the real path --------
     _test_injecting = False
@@ -2919,6 +2939,8 @@ class NodeEngine(BaseEngine):
                 value = {
                     "run_seq": relay.run_seq if relay else last.get("run_seq"),
                     "lead_ms": last.get("lead_ms", go_lead.GO_LEAD_FLOOR_MS),
+                    # 1amfwm7k6dv: a GO names the cue it starts.
+                    "cue": str(target.id),
                 }
                 self._test_inject("setnextcue", str(target.id))
                 self._test_inject("go", value)
@@ -2986,15 +3008,13 @@ class NodeEngine(BaseEngine):
 
         # Reset state + disarm + volume reset + re-arm cues
         if self.script:
-            self.ready_script(reason="stop")
+            # 1amfwm7k6dv: armed from the standby cue the STOP names.
+            self.ready_script(reason="stop", standby=self._named_standby())
             Logger.info(f"Project {self.script.name} reset and ready for GO.")
 
             # Notify Controller that re-arm is complete (GO button can go
             # green)
             self._notify_armed_ready("re-arm")
-
-            # Broadcast nextcue (reset to first cue after stop)
-            self._broadcast_nextcue()
         else:
             Logger.info("Playback stopped (no script loaded).")
 

@@ -468,7 +468,8 @@ class TestCancelAt:
             ("cmd", "go"),
         ]
         assert calls[1][2] == str(cue.id)
-        assert calls[3][2] == {"run_seq": 41, "lead_ms": 80.0}
+        assert calls[3][2] == {"run_seq": 41, "lead_ms": 80.0, "cue": str(cue.id)}
+        assert self.records == [("rec", "setnextcue"), ("rec", "go")]
 
     @pytest.mark.parametrize(
         "action, kind",

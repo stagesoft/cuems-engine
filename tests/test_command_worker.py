@@ -404,3 +404,100 @@ def test_a_go_received_after_the_stop_is_started():
         )
         assert _ran(receiver) == ["stop", "go"]
         assert kit.names(node.started) == ["A"]
+
+
+# ---------------------------------------------------------------------------
+# (d) the standby cue a load or a STOP names
+# ---------------------------------------------------------------------------
+
+
+def _chain(**cues):
+    """A (go), B (go), C (pause), D (pause); ``cues``: {name: enabled}."""
+
+    def make():
+        return kit.Script(
+            kit.cue("A", "go", cues.get("A", True)),
+            kit.cue("B", "go", cues.get("B", True)),
+            kit.cue("C", "pause", cues.get("C", True)),
+            kit.cue("D", "pause", cues.get("D", True)),
+        )
+
+    return make
+
+
+def _named(node, command, **beside):
+    """The node handles a load or a STOP that names its standby cue (or
+    carries no ``standby``); returns what it armed for it."""
+    if command == "stop":
+        _loaded(node, "show")
+        node.handler._arm_ahead.reset_mock()
+        operation = kit.command("stop", "stop", **beside)
+    else:
+        operation = kit.command("load", "show", load="token", **beside)
+    receiver = kit.Receiver(node)
+    with node.log("error") as log:
+        receiver.receive(operation)
+        assert receiver.done()
+    receiver.close()
+    armed = [what for kind, what in node.events if kind == "arm"]
+    # The script's own list is armed first, then what the standby cue asks.
+    assert armed[0] == "show-top"
+    return armed[1:], log.lines()
+
+
+COMMANDS = pytest.mark.parametrize("command", ["load", "stop"])
+
+
+@COMMANDS
+def test_a_named_enabled_cue_is_the_pointer_and_is_armed(command):
+    with kit.node(scripts={"show": _chain()}) as node:
+        armed, errors = _named(node, command, standby=kit.cue_id("C"))
+        assert node.pointer.name == "C"
+        assert armed == ["C"] and errors == []
+        assert node.handler._arm_ahead.call_args.args[0].name == "C"
+
+
+@COMMANDS
+def test_a_named_disabled_go_cue_arms_the_first_enabled_cue_of_its_chain(command):
+    with kit.node(scripts={"show": _chain(A=False)}) as node:
+        armed, errors = _named(node, command, standby=kit.cue_id("A"))
+        assert node.pointer.name == "A"
+        assert armed == ["B"] and errors == []
+
+
+@COMMANDS
+def test_a_named_disabled_pause_cue_arms_nothing(command):
+    with kit.node(scripts={"show": _chain(C=False)}) as node:
+        armed, errors = _named(node, command, standby=kit.cue_id("C"))
+        assert node.pointer.name == "C"
+        assert armed == [] and errors == []
+        node.handler._arm_ahead.assert_not_called()
+
+
+@COMMANDS
+def test_a_command_that_names_no_standby_cue_leaves_none(command):
+    with kit.node(scripts={"show": _chain()}) as node:
+        armed, errors = _named(node, command, standby="")
+        assert node.pointer is None
+        assert armed == [] and errors == []
+
+
+@COMMANDS
+def test_a_command_with_no_standby_key_uses_the_nodes_first_enabled_cue(command):
+    """An older controller."""
+    with kit.node(scripts={"show": _chain(A=False)}) as node:
+        armed, errors = _named(node, command)
+        assert node.pointer.name == "B"
+        assert armed == ["B"] and errors == []
+
+
+@COMMANDS
+def test_an_unknown_standby_cue_costs_one_error_and_the_nodes_own_first(command):
+    with kit.node(scripts={"show": _chain()}) as node:
+        armed, errors = _named(node, command, standby=kit.cue_id("Z"))
+        assert node.pointer.name == "A"
+        assert armed == ["A"]
+        assert errors == [
+            f"{command} names the standby cue {kit.cue_id('Z')}, which is not in "
+            "the script: this node's own first enabled cue is used"
+        ]
