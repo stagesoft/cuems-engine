@@ -18,6 +18,7 @@ from cuemsutils.cues.MediaCue import MediaCue
 from cuemsutils.log import Logger, logged
 from cuemsutils.tools import media_sidecars
 
+from .comms.NodeCommunications import receive_record
 from .core.BaseEngine import BaseEngine
 from .cues import chain_pass, go_lead, loop_mode
 from .cues.CueHandler import CUE_HANDLER, CueHandler, _ArmWalk
@@ -47,6 +48,30 @@ from .tools.engine_version import engine_version
 from .tools.PortHandler import PORT_HANDLER
 
 VIDEOCOMPOSER_OSC_PORT_DEFAULT = 7000
+
+
+class _Rx:
+    """One command as the receive hook saw it (1amfwm7k6dv): made on the
+    comms thread when the command is RECEIVED, and queued with the command.
+    Its handler reads it (NodeEngine._rec) when the command's turn comes.
+
+    seq: the hook's count; name, value: the command; data: the operation's
+        whole data (the keys beside ``value``); ui: how many UI toggles the
+        node had received when this command arrived (a GO's root, E4);
+    t: monotonic() at receipt (the GO timing line counts the queue);
+    cue: for a UI toggle with a load token, the cue OBJECT the hook wrote
+        (None when the toggle was kept or refused)."""
+
+    __slots__ = ("seq", "name", "value", "data", "ui", "t", "cue")
+
+    def __init__(self, seq, name, value, data, ui):
+        self.seq = seq
+        self.name = name
+        self.value = value
+        self.data = data
+        self.ui = ui
+        self.t = monotonic()
+        self.cue = None
 
 
 def _append_output_latency_flag(args, player_conf: dict) -> str:
@@ -133,6 +158,24 @@ class NodeEngine(BaseEngine):
     _go_root_seq = 0
     _no_send_time_warned_gen = None
 
+    # 1amfwm7k6dv. The commands the hook makes a record of, and the ones that
+    # end a run or a load. _rx_seq: the hook's count. _last_end_seq: the count
+    # of the last stop / load / unload RECEIVED (its turn may not have come).
+    # _rec: the record of the command being run (under _command_lock; None
+    # for a command run with none: a direct call, a hook that failed).
+    # _kept: {token: {cue id: (n, enabled)}}, UI toggles of a load this node
+    # does not hold (yet), and _flag_home: chain_pass.FlagHome of the script
+    # it holds; both under chain_pass._FLAG_LOCK. _kept is made by
+    # _init_entry_state(): __init__ calls it, and the hook does on a shell
+    # built with object.__new__.
+    _RECORDED = ("go", "gocue", "stop", "load", "unload", "setnextcue", "cue_enabled")
+    _ENDS = ("stop", "load", "unload")
+    _rx_seq = 0
+    _last_end_seq = 0
+    _rec = None
+    _kept = None
+    _flag_home = None
+
     # stop_project (869fhjdq5): after this node reports an authored end of the
     # show, how long it waits for the controller's STOP before it logs that
     # the show is still running. Log only; the node never stops itself.
@@ -171,6 +214,7 @@ class NodeEngine(BaseEngine):
         # Cue ids that loop in legacy mode on this node for the loaded project
         # (no loop period in time, 869ejxng3); reported in every armed_ready.
         self._legacy_period: list[str] = []
+        self._init_entry_state()
         # with_cm=False (test shells) skips ConfigManager — no controller_ip/cm.
         if self.with_cm and hasattr(self, "cm") and hasattr(self, "controller_ip"):
             self.nng_hub_address = (
@@ -192,6 +236,15 @@ class NodeEngine(BaseEngine):
         else:
             self.nng_hub_address = None
             self.deploy_manager = None
+
+    def _init_entry_state(self) -> None:
+        """1amfwm7k6dv: the receive hook's counts and the flags of the load
+        this node holds (see the class defaults)."""
+        self._rx_seq = 0
+        self._last_end_seq = 0
+        self._rec = None
+        self._kept = {}
+        self._flag_home = None
 
     def start(self):
         self._log_versions()
@@ -285,25 +338,40 @@ class NodeEngine(BaseEngine):
         ACTION_HANDLER.finalize_node_layer_bindings()
         ACTION_HANDLER.set_result_sink(self._action_result_sink)
 
-    def _on_command_received(self, command_name: str, value, sent_ms=None) -> bool:
-        """Receive hook: runs for every command in BUS order, before its
-        command thread races the others for the command lock (869fc8ytz).
+    def _on_command_received(self, command_name: str, value, sent_ms=None, data=None):
+        """Receive hook: runs for every command in BUS order when it is
+        RECEIVED, before it is queued for its turn (869fc8ytz).
 
         A UI toggle sets its cue's flag here, with the controller's send time
-        (1amfwm7jnqf, D31 d, Design §3): toggles are taken in the order the
-        controller sent them, whatever order their command threads get the
-        lock. A GO records how many toggles came before it. A follow message
-        is applied here and consumed. GO records the controller's run
-        counter, STOP and load clear it and every pending follow -- here, so
-        a follow relayed before a STOP can never be applied after it. Must
-        not block."""
+        (1amfwm7jnqf, D31 d, Design §3): a toggle counts from its receipt,
+        not from its turn. A GO records how many toggles came before it. A
+        follow message is applied here and consumed. GO records the
+        controller's run counter, STOP and load clear it and every pending
+        follow -- here, so a follow relayed before a STOP can never be
+        applied after it. Must not block.
+
+        1amfwm7k6dv: ``data`` is the operation's whole data. Every command
+        that decides what plays or which cue is next gets a record here
+        (_record). Returns True when the message is consumed, else that
+        record (or None): NodeCommunications queues it with the command, and
+        the command's handler reads it as ``self._rec`` when its turn comes.
+        The commands run in the order they were received, so the record is
+        for what only the receipt knows: a GO is not started when a STOP, a
+        load or an unload was received after it, though its turn comes
+        first."""
+        rec = None
+        try:
+            rec = self._record(command_name, value, data)
+        except Exception as e:
+            # The command still runs, on its defaults.
+            Logger.error(f"No record kept for {command_name}: {e}")
         if command_name == "cue_enabled":
-            self._receive_toggle(value, sent_ms)
+            self._receive_toggle(value, sent_ms, data, rec)
         elif command_name == "go":
             self._go_root_seq = self._ui_seq
         relay = self._follow_relay
         if relay is None:
-            return False
+            return rec
         if command_name == "follow":
             try:
                 relay.on_message(value)
@@ -318,16 +386,57 @@ class NodeEngine(BaseEngine):
             relay.end_run(command_name)
             # The STOP (or load) a stop_project cue was waiting for.
             self._cancel_stop_project_watchdog()
-        return False
+        return rec
 
-    def _receive_toggle(self, value, sent_ms) -> None:
+    def _record(self, name, value, data):
+        """The record of one command, in bus order (the comms thread only).
+        None for a command nothing here needs a record of."""
+        if name not in self._RECORDED:
+            return None
+        if self._kept is None:
+            self._init_entry_state()
+        data = data if isinstance(data, dict) else {}
+        self._rx_seq += 1
+        rec = _Rx(self._rx_seq, name, value, data, self._ui_seq)
+        if name in self._ENDS:
+            self._last_end_seq = rec.seq
+            if name != "stop":
+                # A load: the toggles kept for any other load are dead. An
+                # unload: all of them are (D8).
+                keep = data.get("load") if name == "load" else None
+                with chain_pass._FLAG_LOCK:
+                    self._kept = {
+                        t: v
+                        for t, v in self._kept.items()
+                        if keep is not None and t == keep
+                    }
+        return rec
+
+    def _receive_toggle(self, value, sent_ms, data=None, rec=None) -> None:
         """A UI toggle, in the receive hook: the flag is set at once and a
         record kept on the cue (chain_pass.ui_toggle). With no send time, or
         one more than W from this node's MTC, it counts from its arrival,
-        with a WARNING while a pass runs. Never raises."""
-        cue, enabled = self._parse_cue_enabled(value, quiet=True)
-        if cue is None:
-            return
+        with a WARNING while a pass runs. Never raises.
+
+        1amfwm7k6dv (F2, F3, D8): a toggle that carries a load token is for
+        the script of THAT load. Held here with that token: it is applied to
+        that script's cue object, which the record keeps for the command
+        handler, and its number is noted. Any other case: it is kept, the last
+        one per cue, until the node holds that load (the swap applies it) or
+        a load or an unload kills it. A toggle with no token (an older
+        controller) is taken as before."""
+        token = data.get("load") if isinstance(data, dict) else None
+        if token is None:
+            cue, enabled = self._parse_cue_enabled(value, quiet=True)
+            if cue is None:
+                return
+        else:
+            cue_id, enabled = self._parse_toggle_value(value)
+            if cue_id is None:
+                return
+            cue = None
+            if self._kept is None:
+                self._init_entry_state()
         self._ui_seq = self._ui_seq + 1
         seq = self._ui_seq
         now = None
@@ -337,13 +446,38 @@ class NodeEngine(BaseEngine):
                 now = float(mtc.main_tc.milliseconds_exact)
             except Exception:
                 now = None
+        # BEFORE the hold below, never inside it: retire_records takes
+        # CueHandler._lock and then the flag lock, the order stop_all_cues
+        # uses (CueHandler._lock, then forget()).
         CUE_HANDLER.retire_records(now)
-        try:
-            placed = chain_pass.ui_toggle(cue, enabled, sent_ms, now, seq)
-        except Exception as e:
-            Logger.error(f"cue_enabled for {cue.id}: the toggle hook failed ({e})")
-            chain_pass.place_at_arrival(cue, enabled, now, seq)
-            placed = False
+        if token is None:
+            placed = self._place_toggle(cue, enabled, sent_ms, now, seq)
+        else:
+            number = data.get("n")
+            with chain_pass._FLAG_LOCK:
+                home = self._flag_home
+                if home is not None and home.held and home.token == token:
+                    cue = home.cues.get(cue_id)
+                    if cue is not None:
+                        placed = self._place_toggle(cue, enabled, sent_ms, now, seq)
+                        if isinstance(number, int):
+                            home.n[cue_id] = number
+                        if rec is not None:
+                            rec.cue = cue
+                else:
+                    kept = self._kept.setdefault(token, {})
+                    kept.pop(cue_id, None)
+                    kept[cue_id] = (number, enabled)
+                    cue = False
+            if cue is False:
+                Logger.info(
+                    f"cue_enabled for {cue_id} is for a load this node does not "
+                    "hold: kept"
+                )
+                return
+            if cue is None:
+                Logger.warning(f"cue_enabled: cue {cue_id} not found in script")
+                return
         if placed:
             return
         running = getattr(self, "ongoing_cue", None) is not None
@@ -363,6 +497,28 @@ class NodeEngine(BaseEngine):
             f"cue_enabled for {cue.id} arrived {late:.0f} ms after it was sent "
             f"(limit {chain_pass.W_MS:.0f} ms): applied at once"
         )
+
+    @staticmethod
+    def _place_toggle(cue, enabled, sent_ms, now, seq) -> bool:
+        try:
+            return chain_pass.ui_toggle(cue, enabled, sent_ms, now, seq)
+        except Exception as e:
+            Logger.error(f"cue_enabled for {cue.id}: the toggle hook failed ({e})")
+            chain_pass.place_at_arrival(cue, enabled, now, seq)
+            return False
+
+    @staticmethod
+    def _parse_toggle_value(value):
+        """(cue id text, enabled) from ``"<cue_id> <0|1>"``, or (None, None).
+        Needs no script: a kept toggle is for one this node does not hold."""
+        if not value or not isinstance(value, str):
+            Logger.debug(f"Invalid cue_enabled value: {repr(value)}")
+            return None, None
+        parts = value.split(" ", 1)
+        if len(parts) != 2 or parts[1] not in ("0", "1"):
+            Logger.debug(f"Invalid cue_enabled format: {repr(value)}")
+            return None, None
+        return parts[0], parts[1] == "1"
 
     def _parse_cue_enabled(self, value, quiet=False):
         """(cue, enabled) from ``"<cue_id> <0|1>"``, or (None, None)."""
@@ -399,16 +555,27 @@ class NodeEngine(BaseEngine):
             )
         )
 
-    def _handle_nng_command(self, command_name: str, value, address: str = None):
+    def _handle_nng_command(
+        self, command_name: str, value, address: str = None, rec=None
+    ):
         """Handle a command received via NNG from ControllerEngine.
+
+        Called by NodeCommunications' command thread, one command at a time
+        in the order they were received (1amfwm7k6dv); a player_control on
+        its own thread, which never waits for a load.
 
         Args:
             command_name: The command name (e.g., 'go', 'load', 'stop',
             'player_control')
             value: The command value
             address: The original OSC address (optional)
+            rec: the receive hook's record of this command; not given: the
+            one NodeCommunications queued with it (None on a direct call).
         """
-        arrived = monotonic()
+        if rec is None:
+            rec = receive_record()
+        # From its receipt: the GO timing line counts the queue too.
+        arrived = rec.t if rec is not None else monotonic()
         Logger.info(f"NNG command received: {command_name} = {repr(value)}")
 
         if command_name == "player_control" and address:
@@ -417,7 +584,7 @@ class NodeEngine(BaseEngine):
             self._handle_player_control_message(address, value)
         else:
             # Handle standard commands (go, load, stop)
-            self.run_command(command_name, value, arrived=arrived)
+            self.run_command(command_name, value, arrived=arrived, rec=rec)
 
     def _handle_player_control_message(self, address: str, value):
         """Handle player control messages received via NNG.
@@ -650,13 +817,25 @@ class NodeEngine(BaseEngine):
     # power-bridge's /gocue (setnextcue + go).
     _TIMED_GO_COMMANDS = ("go", "gocue")
 
-    def run_command(self, command, value, arrived: float | None = None):
+    def run_command(self, command, value, arrived: float | None = None, rec=None):
         """Run one command under _command_lock. ``arrived``: monotonic()
-        at the NNG handler's entry (now when not given). A GO logs how long
-        it waited for the lock and how long it held it (869feynrj step 3)."""
+        at the command's receipt (now when not given). A GO logs how long
+        it waited for the lock and how long it held it (869feynrj step 3).
+        ``rec``: the receive hook's record of this command (1amfwm7k6dv).
+
+        The bus commands come here one at a time, in the order they were
+        received (NodeCommunications' command thread). The lock is for the
+        callers beside it: the R4 test knob's thread, a direct call."""
         if arrived is None:
             arrived = monotonic()
         timed = command in self._TIMED_GO_COMMANDS
+        delay = test_knobs.delay_command_ms(command)
+        if delay:
+            # 1amfwm7k6dv (test knob, inert in production): this command's
+            # turn comes late, and what is received meanwhile is received
+            # before it runs (a STOP after a GO).
+            Logger.warning(f"TEST KNOB: {command} waits {delay:.0f} ms for its turn")
+            sleep(delay / 1000.0)
         with self._command_lock:
             acquired = monotonic()
             if timed:
@@ -669,19 +848,22 @@ class NodeEngine(BaseEngine):
                     sleep(hold / 1000.0)
                     self._go_note("test hold", hold)
             try:
-                return self._run_command_locked(command, value)
+                return self._run_command_locked(command, value, rec)
             finally:
                 if timed:
                     self._log_go_timing(arrived, acquired, monotonic())
 
-    def _run_command_locked(self, command, value):
+    def _run_command_locked(self, command, value, rec=None):
         Logger.debug(f"NodeEngine executing command: {command}({repr(value)})")
         if command in self.commands_dict.keys():
             handler = self.commands_dict[command]
             if handler is not None:
+                # 1amfwm7k6dv: what the handler knows of its own receipt.
+                self._rec = rec
                 try:
                     handler(value)
                 finally:
+                    self._rec = None
                     if command in ("stop", "load", "unload") and self._follow_relay:
                         # The receive hook counted it received; until
                         # here this node's epochs still belonged to the
@@ -1147,6 +1329,12 @@ class NodeEngine(BaseEngine):
             )
             return False
 
+        # 1amfwm7k6dv: this node lets go of the script it holds BEFORE the
+        # teardown begins. From here no flag of the old script is written by
+        # a UI toggle or reported by an ActionCue, and an arm asked for by an
+        # ActionCue that saw the script still held is refused by the epoch
+        # the teardown is about to move.
+        self._let_go()
         self._teardown_project("load")
         # 869feynrj: the once-per-load lines may be said again.
         START_GATE.reset_for_load()
@@ -1164,6 +1352,11 @@ class NodeEngine(BaseEngine):
         # Obtain the project files (this replaces self.script with new project)
         self.ready_project(project)
 
+        # 1amfwm7k6dv (the swap): the node holds the new script, with the
+        # load's token, and applies the UI toggles kept for it.
+        rec = self._rec
+        self._hold_script(rec.data.get("load") if rec is not None else None)
+
         # Name the video cues aimed at outputs this node doesn't drive, before
         # anything arms. Here and not in ready_project: that one is also the
         # `deploy` bus command, which can arrive mid-show.
@@ -1175,7 +1368,7 @@ class NodeEngine(BaseEngine):
         period_probe = self._start_loop_period_probe()
 
         # Prepare the script to be played (arms new cues)
-        self.ready_script(reason="load")
+        self.ready_script(reason="load", standby=self._named_standby())
         self._finish_loop_period_probe(period_probe)
 
         # Start cue dependencies
@@ -1190,10 +1383,87 @@ class NodeEngine(BaseEngine):
         # Notify Controller that arming is complete (GO button can go green)
         self._notify_armed_ready("arming after load")
 
-        # Broadcast initial nextcue to UI
-        self._broadcast_nextcue()
-
         return True
+
+    def _let_go(self, forget: bool = False) -> None:
+        """This node no longer holds its script's flags (chain_pass.FlagHome).
+        Before every teardown of a load and of an unload."""
+        with chain_pass._FLAG_LOCK:
+            home = self._flag_home
+            if home is not None:
+                home.held = False
+            if forget:
+                self._flag_home = None
+
+    def _hold_script(self, token) -> None:
+        """The swap: hold the script just read, under the load's token, and
+        apply the UI toggles kept for that load, the last one per cue. A
+        plain write: nothing of this script has started, and ready_script
+        folds every record anyway (disarm_all, forget). Toggles kept for
+        another token stay: only the hook drops them."""
+        applied = []
+        if self._kept is None:
+            self._init_entry_state()
+        with chain_pass._FLAG_LOCK:
+            home = chain_pass.hold(self.script.cuelist if self.script else None, token)
+            kept = self._kept.pop(token, {}) if token is not None else {}
+            for cue_id, (number, enabled) in kept.items():
+                cue = home.cues.get(cue_id)
+                if cue is None:
+                    applied.append((cue_id, None))
+                    continue
+                cue.enabled = bool(enabled)
+                if isinstance(number, int):
+                    home.n[cue_id] = number
+                applied.append((cue_id, bool(enabled)))
+            self._flag_home = home
+        for cue_id, enabled in applied:
+            if enabled is None:
+                Logger.warning(f"cue_enabled kept for {cue_id}: not in this script")
+            else:
+                Logger.info(
+                    f'Cue {cue_id} set to {"enabled" if enabled else "disabled"}'
+                    " (kept for this load)"
+                )
+
+    def _other_load(self, what: str) -> bool:
+        """True, with one ERROR, when the command being run is for another
+        load than the one this node holds: a load this node could not make
+        leaves it with the previous script, and a duplicated project has the
+        same cue ids. No ``load`` (an older controller, or no record):
+        False, as before."""
+        rec = self._rec
+        want = rec.data.get("load") if rec is not None else None
+        with chain_pass._FLAG_LOCK:
+            home = self._flag_home
+            have = home.token if home is not None and home.held else None
+        if want is None or have == want:
+            return False
+        Logger.error(
+            f"{what} is for another load than the one this node holds "
+            f"({want}, here {have}): nothing done on this node"
+        )
+        return True
+
+    def _named_standby(self):
+        """The standby cue the load or STOP being run names: the cue, None
+        when it names none (``""``), or OWN_FIRST when the command carries no
+        ``standby`` (an older controller, or no record): this node's own
+        first enabled cue, as before."""
+        rec = self._rec
+        if rec is None or "standby" not in rec.data:
+            return self.OWN_FIRST
+        named = rec.data.get("standby")
+        if not named:
+            return None
+        cue = self.script.find(str(named)) if self.script else None
+        if cue is None:
+            Logger.error(
+                f"{rec.name} names the standby cue {named}, which is not in the "
+                "script: this node's own first enabled cue is used"
+            )
+            return self.OWN_FIRST
+        return cue
 
     def unload_project(self, value=None):
         """Unload the project: the teardown of a load, and nothing armed after.
@@ -1214,13 +1484,14 @@ class NodeEngine(BaseEngine):
         # Abort in-flight ReArm/PreArm threads: on a STOP or a load,
         # ready_script bumps this, and nothing here calls ready_script.
         self._project_generation += 1
+        # 1amfwm7k6dv: let go of the script before its teardown (see load).
+        self._let_go(forget=True)
         self._teardown_project("unload")
 
         self.reset_script()
         self._legacy_period = []
         self.set_status("load", "")
         self.remove_show_lock_file()
-        self._broadcast_nextcue()
         Logger.info(f"Project {name} unloaded")
         return True
 
@@ -1747,15 +2018,6 @@ class NodeEngine(BaseEngine):
     #########################
     # Nextcue
     #########################
-    def _broadcast_nextcue(self):
-        """Send the current next_cue_pointer UUID to the Controller via NNG."""
-        cue_id = self.next_cue_pointer.id if self.next_cue_pointer else ""
-        try:
-            CUE_HANDLER.communications_thread.update_nextcue(cue_id, timeout=0.1)
-            Logger.debug(f'Broadcast nextcue: {cue_id or "(none)"}')
-        except Exception as e:
-            Logger.warning(f"Could not broadcast nextcue: {e}")
-
     def _arm_with_enabled_guard(self, cue, project_gen: int, arm_epoch: int = None):
         """
         Arm a cue, and disarm it if it was disabled while arming.
@@ -1824,30 +2086,37 @@ class NodeEngine(BaseEngine):
             self._notify_stop_project(outcome.get("origin_cue_id"))
             return
         if action_type in ("enable", "disable") and status == "applied":
-            target_id = outcome.get("target_id")
-            if target_id:
-                enabled = action_type == "enable"
-                # Notify FIRST: the Controller cache/UI update must never be
-                # starved by a side-effect failure (an exception here would be
-                # swallowed by _emit_outcome's blanket try/except).
-                self._notify_cue_enabled(target_id, enabled)
-                script = self.script
-                if script is None:
-                    # Project unloading concurrently — nothing to arm/disarm;
-                    # in-flight ReArm threads self-cancel on generation change.
-                    return
-                cue = script.find(target_id)
-                if cue is None:
-                    Logger.warning(
-                        f"cue_enabled side effects: cue {target_id} not found in script"
-                    )
-                    return
-                try:
-                    self._apply_cue_enabled_side_effects(cue, enabled)
-                except Exception as exc:
-                    Logger.error(
-                        f"cue_enabled side effects failed for {target_id}: {exc}"
-                    )
+            # 1amfwm7k6dv (F4): the handler made the report in the hold that
+            # wrote the flag, for the target OBJECT, and only if that object
+            # is of the script this node holds. No "_flag": the script was
+            # let go of (a load or an unload is in progress): nothing is
+            # reported and nothing armed or disarmed.
+            flag = outcome.get("_flag")
+            if flag is None:
+                return
+            target, report = flag
+            enabled = bool(report["enabled"])
+            # Captured FIRST: the arm a side effect asks for belongs to the
+            # generation and the STOP/load epoch of this instant.
+            gen = self._project_generation
+            arm_epoch = CUE_HANDLER.arm_epoch()
+            # Notify before the side effects: the Controller cache/UI update
+            # must never be starved by a side-effect failure (an exception
+            # here would be swallowed by _emit_outcome's blanket try/except).
+            self._notify_cue_enabled(str(target.id), enabled, report=report)
+            with chain_pass._FLAG_LOCK:
+                still_held = chain_pass.held(target)
+            if not still_held:
+                # Let go of since the write: the teardown takes everything.
+                # Had it begun after this check instead, it moved the epoch
+                # captured above and the arm is refused.
+                return
+            try:
+                self._apply_cue_enabled_side_effects(
+                    target, enabled, gen=gen, arm_epoch=arm_epoch
+                )
+            except Exception as exc:
+                Logger.error(f"cue_enabled side effects failed for {target.id}: {exc}")
 
     def _gradient_cancel_all(self, context: str):
         """Cancel all in-flight gradient fades.
@@ -1895,6 +2164,11 @@ class NodeEngine(BaseEngine):
 
         try:
             data = {"armed": "yes"}
+            # 1amfwm7k6dv (F7): the load this node is armed for. An older
+            # controller reads only "armed".
+            home = getattr(self, "_flag_home", None)
+            if home is not None and home.held and home.token is not None:
+                data["load"] = home.token
             # D16 (1amfwm7jnqf): additive; an older controller reads only
             # "armed".
             data["engine_version"] = engine_version()
@@ -1928,11 +2202,19 @@ class NodeEngine(BaseEngine):
         except Exception as e:
             Logger.warning(f"Could not notify Controller of armed_ready: {e}")
 
-    def _notify_cue_enabled(self, cue_id: str, enabled: bool):
-        """Send cue enabled status to Controller via NNG."""
+    def _notify_cue_enabled(self, cue_id: str, enabled: bool, report: dict = None):
+        """Send cue enabled status to Controller via NNG. ``report``
+        (1amfwm7k6dv, F4): an ActionCue's change, with the load's token
+        (``load``), the number of the cue's last UI toggle here (``after``)
+        and this node's count (``c``), beside ``cue_id`` and ``enabled``."""
         from .comms.NodesHub import ActionType, NodeOperation, OperationType
 
         try:
+            data = {"cue_id": cue_id, "enabled": enabled}
+            if report is not None:
+                data["load"] = report.get("load")
+                data["after"] = report.get("after")
+                data["c"] = report.get("c")
             operation = NodeOperation(
                 type=OperationType.STATUS,
                 action=ActionType.UPDATE,
@@ -1940,7 +2222,7 @@ class NodeEngine(BaseEngine):
                     self.cm.node_uuid if hasattr(self, "cm") and self.cm else "node"
                 ),
                 target="cue_enabled",
-                data={"cue_id": cue_id, "enabled": enabled},
+                data=data,
             )
             CUE_HANDLER.communications_thread.send_operation(operation, timeout=0.1)
         except Exception as e:
@@ -2055,6 +2337,8 @@ class NodeEngine(BaseEngine):
         if not self.script:
             Logger.warning("No script loaded, cannot set next cue.")
             return
+        if self._other_load("setnextcue"):
+            return
         cue = self.script.find(value)
         if cue:
             self.next_cue_pointer = cue
@@ -2079,7 +2363,6 @@ class NodeEngine(BaseEngine):
                 daemon=True,
                 name=f"PreArm:{cue.id}",
             ).start()
-            self._broadcast_nextcue()
             Logger.info(f"Next cue overridden by UI: {value}")
         else:
             Logger.warning(f"setnextcue: cue {value} not found in script")
@@ -2206,10 +2489,27 @@ class NodeEngine(BaseEngine):
         self._prearm_lookahead(target, project_gen, selection_epoch, arm_epoch)
 
     def _handle_cue_enabled(self, value):
-        """The command thread of a UI toggle (``"<cue_id> <0|1>"``). The flag
-        was set by the receive hook, in bus order (D31 d): this thread does
-        not write it. It runs the side effects and the STATUS for the flag as
-        it is by then; running them twice changes nothing."""
+        """A UI toggle's turn (``"<cue_id> <0|1>"``). The flag was set by
+        the receive hook, at its receipt (D31 d): this handler does not
+        write it. It runs the side effects and the STATUS for the flag as
+        it is by then; running them twice changes nothing.
+
+        1amfwm7k6dv (F2): a toggle with a load token acts on the cue OBJECT
+        the hook wrote, if this node still holds its script, and sends no
+        answer: the controller is the owner of that flag and has already
+        told the UI. A kept or refused toggle does nothing here."""
+        rec = self._rec
+        if rec is not None and rec.data.get("load") is not None:
+            cue = rec.cue
+            if cue is None:
+                return
+            with chain_pass._FLAG_LOCK:
+                if not chain_pass.held(cue):
+                    return
+                enabled = chain_pass.cue_enabled(cue)
+            self._apply_cue_enabled_side_effects(cue, enabled)
+            Logger.info(f'Cue {cue.id} set to {"enabled" if enabled else "disabled"}')
+            return
         cue, _ = self._parse_cue_enabled(value)
         if cue is None:
             return
@@ -2219,7 +2519,9 @@ class NodeEngine(BaseEngine):
         self._notify_cue_enabled(cue_id, enabled)
         Logger.info(f'Cue {cue_id} set to {"enabled" if enabled else "disabled"}')
 
-    def _apply_cue_enabled_side_effects(self, cue, enabled: bool):
+    def _apply_cue_enabled_side_effects(
+        self, cue, enabled: bool, gen: int = None, arm_epoch: int = None
+    ):
         """React to a cue's flag (Design §3): enabled, the async arm and the
         retake at the enable (D33); disabled, the retake, else disarm if
         idle. A toggle moves no other cue, no time and not the pointer
@@ -2231,6 +2533,11 @@ class NodeEngine(BaseEngine):
         Shared by _handle_cue_enabled (Controller-driven toggle) and
         _action_result_sink (enable/disable ActionCue executed on this node).
         Callers notify the Controller themselves — this method never does.
+
+        ``gen`` / ``arm_epoch`` (1amfwm7k6dv): the project generation and the
+        STOP/load epoch an arm asked for here belongs to, when the caller
+        captured them before it checked that the cue's script is still held
+        (_action_result_sink); captured here otherwise.
         """
         mtc = getattr(self, "mtc_listener", None)
         held = getattr(cue, "_pass", None) is not None and getattr(
@@ -2245,7 +2552,9 @@ class NodeEngine(BaseEngine):
                 (c for c in getattr(cue, "contents", None) or [] if c.enabled), None
             )
             if child is not None:
-                self._apply_cue_enabled_side_effects(child, enabled)
+                self._apply_cue_enabled_side_effects(
+                    child, enabled, gen=gen, arm_epoch=arm_epoch
+                )
             return
         if held and CueHandler._runs_everywhere(cue):
             CUE_HANDLER.log_toggle(cue, enabled, None)
@@ -2278,13 +2587,16 @@ class NodeEngine(BaseEngine):
             # Re-arm in a daemon thread to avoid blocking the caller
             # (arm() is slow — media loading, process spawning).
             if cue._local and not CUE_HANDLER.find_armed_cue(cue):
-                gen = self._project_generation
+                if gen is None:
+                    gen = self._project_generation
                 # Captured by the spawner -- the command thread, or an
                 # ActionCue's own thread (_action_result_sink) -- not by the
                 # ReArm thread when it gets to run.
+                if arm_epoch is None:
+                    arm_epoch = CUE_HANDLER.arm_epoch()
                 threading.Thread(
                     target=self._arm_with_enabled_guard,
-                    args=(cue, gen, CUE_HANDLER.arm_epoch()),
+                    args=(cue, gen, arm_epoch),
                     daemon=True,
                     name=f"ReArm:{cue.id}",
                 ).start()
@@ -2300,11 +2612,14 @@ class NodeEngine(BaseEngine):
     #########################
     # Script logic
     #########################
-    def ready_script(self, reason: str = "ready_script"):
+    def ready_script(self, reason: str = "ready_script", standby=BaseEngine.OWN_FIRST):
         """Check if the script is ready to be played.
 
         ``reason`` is passed to disarm_all so its log names the caller
-        (``load``, ``stop``).
+        (``load``, ``stop``). ``standby`` (1amfwm7k6dv): the standby cue the
+        load or STOP command names (None: it names none); the script is armed
+        from it and the next cue points at it. Not given: this node's own
+        first enabled cue, as before.
         """
         if not self.script:
             Logger.warning("No script loaded, cannot process GO command.")
@@ -2324,10 +2639,13 @@ class NodeEngine(BaseEngine):
             # Report the reset so the UI reflects real (unity) gain.
             self._report_mixer_status()
 
-        self.initial_cuelist_process()
+        self.initial_cuelist_process(standby=standby)
 
-        # Set initial nextcue to the first enabled cue in the script
-        if self.script.cuelist.contents:
+        # The next cue: the one the command names, else the first enabled cue
+        # in the script.
+        if standby is not self.OWN_FIRST:
+            self.next_cue_pointer = standby
+        elif self.script.cuelist.contents:
             first_enabled = None
             for c in self.script.cuelist.contents:
                 if c.enabled:
@@ -2407,6 +2725,8 @@ class NodeEngine(BaseEngine):
                 CUE_HANDLER.log_armed_inventory("GO")
 
     def _go_script(self, value):
+        # 1amfwm7k6dv: this GO's record, made by the receive hook.
+        rec = self._rec
         if not self.script:
             Logger.warning("No script loaded, cannot process GO command.")
             return
@@ -2419,8 +2739,40 @@ class NodeEngine(BaseEngine):
         # run_seq and lead_ms).
         self._last_go_value = value if isinstance(value, dict) else None
 
+        # 1amfwm7k6dv: a STOP, a load or an unload received AFTER this GO
+        # ends the run it belongs to, though its own turn comes after this.
+        if rec is not None and self._last_end_seq > rec.seq:
+            Logger.warning(
+                "GO not started: a STOP, a load or an unload was received after it"
+            )
+            self._go_note("overtaken")
+            return
+        if self._other_load("GO"):
+            if self._follow_relay is not None:
+                self._follow_relay.refuse_run(value)
+            self._go_note("another load")
+            return
+        named = value.get("cue") if isinstance(value, dict) else None
+
         # Determine the cue to go
-        if not self.ongoing_cue:
+        if named is not None:
+            # The controller names the cue this GO starts: this node's own
+            # pointer is not read.
+            cue_to_go = self.script.find(str(named))
+            if cue_to_go is None:
+                Logger.error(
+                    f"GO names cue {named}, which is not in the loaded script: "
+                    "nothing started on this node"
+                )
+                self._go_note("cue not found")
+                return
+            if not self.ongoing_cue:
+                Logger.info(f"GO command received. Starting script {self.script.name}")
+            else:
+                Logger.info(
+                    f"GO command received. Advancing to next cue: {cue_to_go.id}"
+                )
+        elif not self.ongoing_cue:
             # First GO - use next_cue_pointer (may have been overridden by
             # setnextcue)
             cue_to_go = self.next_cue_pointer or self.script.cuelist.contents[0]
@@ -2451,15 +2803,16 @@ class NodeEngine(BaseEngine):
         entry = cue_to_go
         layout = chain_pass.layout(entry, GO_mtc, CueHandler._advance_mode(entry))
         first, arrival = CueHandler._first_local_in(layout)
-        root = int(getattr(self, "_go_root_seq", 0) or 0)
+        # E4: the toggles received before THIS GO (its own record), not
+        # before the last GO the hook has seen.
+        root = int(rec.ui if rec is not None else getattr(self, "_go_root_seq", 0) or 0)
 
         if first is None:
             # Nothing of this pass is this node's. The pass still has its
             # place and its line, and the pointer moves in lockstep with the
             # node that did play (a global sequence property).
             CUE_HANDLER.mint_pass(layout, GO_mtc, root)
-            self.next_cue_pointer = self._pointer_after(entry)
-            self._broadcast_nextcue()
+            self._next_cue_after_go(value, entry)
             Logger.info(
                 f'No local cue in post_go="go" chain from {entry.id}; '
                 f"nothing to play on this node. Advanced next cue to "
@@ -2498,43 +2851,33 @@ class NodeEngine(BaseEngine):
         Logger.info(f"Cue {first.id} started on main thread: {main_thread.name}")
 
         # Update next cue pointer (N2, D30)
-        self.next_cue_pointer = self._pointer_after(entry)
+        self._next_cue_after_go(value, entry)
         # Drift baseline; consumed by BaseEngine.timecode = mtc - go_offset.
         # GO_mtc is the LED anchor (869feynrj §4.5).
         self.go_offset = GO_mtc
-
-        # Broadcast nextcue to UI
-        self._broadcast_nextcue()
 
         Logger.info(
             f"Cue {first.id} started. Next cue:"
             f'{self.next_cue_pointer.id if self.next_cue_pointer else "none"}'
         )
 
-    @staticmethod
-    def _pointer_after(cue):
-        """The next-cue pointer after a GO on ``cue`` (N2, D30): the first
-        enabled cue behind Z, the first ``pause`` cue reached from ``cue``
-        along the links, through ``go`` and Auto-follow cues, enabled or
-        not. With Z enabled that is what Cue.get_next_cue() returns (a
-        nested CueList keeps its stepping); with Z disabled get_next_cue()
-        would walk on through it, so the walk is done here."""
-        z, walked = cue, 0
-        while (
-            z is not None
-            and getattr(z, "post_go", None) != "pause"
-            and getattr(z, "_target_object", None) is not None
-            and walked < 1024
-        ):
-            z = z._target_object
-            walked += 1
-        if z is None or chain_pass.cue_enabled(z):
-            return cue.get_next_cue()
-        nxt, walked = getattr(z, "_target_object", None), 0
-        while nxt is not None and not chain_pass.cue_enabled(nxt) and walked < 1024:
-            nxt = getattr(nxt, "_target_object", None)
-            walked += 1
-        return nxt
+    def _next_cue_after_go(self, value, entry) -> None:
+        """The next cue after a GO on ``entry`` (1amfwm7k6dv). The GO says it
+        (``next``: a cue id, or "" for none); a GO that does not (an older
+        controller) leaves the cue this node walks to itself (N2, D30,
+        chain_pass.standby_after). A selection or a STOP received after this
+        GO runs after it, and has the last word."""
+        if isinstance(value, dict) and "next" in value:
+            named = value.get("next")
+            nxt = self.script.find(str(named)) if named else None
+            if named and nxt is None:
+                Logger.error(
+                    f"GO names the next cue {named}, which is not in the loaded "
+                    "script: no next cue on this node"
+                )
+        else:
+            nxt = chain_pass.standby_after(entry)
+        self.next_cue_pointer = nxt
 
     # ---- R4 test knob: a cancel at start + offset, by the real path --------
     _test_injecting = False
@@ -2622,6 +2965,8 @@ class NodeEngine(BaseEngine):
                 value = {
                     "run_seq": relay.run_seq if relay else last.get("run_seq"),
                     "lead_ms": last.get("lead_ms", go_lead.GO_LEAD_FLOOR_MS),
+                    # 1amfwm7k6dv: a GO names the cue it starts.
+                    "cue": str(target.id),
                 }
                 self._test_inject("setnextcue", str(target.id))
                 self._test_inject("go", value)
@@ -2646,9 +2991,12 @@ class NodeEngine(BaseEngine):
             self._test_injecting = False
 
     def _test_inject(self, command: str, value) -> None:
-        """A bus command as it arrives: the receive hook, then the handler."""
-        if not self._on_command_received(command, value):
-            self._handle_nng_command(command, value)
+        """A bus command as it arrives: the receive hook, then the handler,
+        with the hook's record. On the knob's own thread: it does not wait in
+        the command queue, only for the command lock."""
+        rec = self._on_command_received(command, value)
+        if rec is not True:
+            self._handle_nng_command(command, value, rec=rec or None)
 
     def stop_playback(self, value=None):
         """Stop playback, full cleanup, then re-arm so GO is available again.
@@ -2686,15 +3034,13 @@ class NodeEngine(BaseEngine):
 
         # Reset state + disarm + volume reset + re-arm cues
         if self.script:
-            self.ready_script(reason="stop")
+            # 1amfwm7k6dv: armed from the standby cue the STOP names.
+            self.ready_script(reason="stop", standby=self._named_standby())
             Logger.info(f"Project {self.script.name} reset and ready for GO.")
 
             # Notify Controller that re-arm is complete (GO button can go
             # green)
             self._notify_armed_ready("re-arm")
-
-            # Broadcast nextcue (reset to first cue after stop)
-            self._broadcast_nextcue()
         else:
             Logger.info("Playback stopped (no script loaded).")
 

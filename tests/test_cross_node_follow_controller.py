@@ -21,6 +21,7 @@ Design: cuems-RELATIONS Plans/2026-10-05-engine-cross-node-auto-follow.md §3.3-
 import time
 from os import environ
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
@@ -68,7 +69,7 @@ def _seq_at_forward(controller, address):
     given address is forwarded."""
     seen = []
 
-    def fwd(addr, value):
+    def fwd(addr, value, extra=None):
         if addr == address:
             seen.append(controller._run_seq)
 
@@ -129,6 +130,13 @@ class TestRunSeq:
     def test_every_go_carries_the_current_value(self, controller):
         controller.set_status("armed", "yes")
         controller.script = Mock()
+        # 1amfwm7k6dv: a GO starts the standby cue; two cues for two GOs.
+        b = SimpleNamespace(
+            id="b", enabled=True, post_go="pause", target=None, _target_object=None
+        )
+        controller._standby = SimpleNamespace(
+            id="a", enabled=True, post_go="pause", target="b", _target_object=b
+        )
         with patch.object(controller, "_forward_command_to_nodes") as fwd:
             controller.go_script(None)
             controller.go_script(None)

@@ -74,6 +74,7 @@ def running(controller):
     controller.set_status("running", "yes")
     controller._adopted_nodes = {"node-a", "node-b"}
     controller._required_nodes = {"node-a", "node-b"}
+    controller._load_token = "load-1"
     controller.cue_status = {STOP_CUE: 1, AUDIO_CUE: 100}
     controller.cue_names = {STOP_CUE: "Fin", AUDIO_CUE: "Audio"}
     cues = {STOP_CUE: _stop_cue_object(), AUDIO_CUE: AudioCue()}
