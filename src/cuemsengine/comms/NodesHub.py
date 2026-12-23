@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileContributor: Adrià Masip <adria@stagelab.coop>
+# SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
 
 import asyncio
 from dataclasses import dataclass
@@ -88,6 +89,11 @@ class NodesHub(NngBusHub):
     This class handles transmission only - storage is left to the user.
     """
 
+    # 1amfwm7py01: NNG keeps 16 messages per Bus0 socket (received and not
+    # read yet; for each pipe, not written yet) and drops the rest with no
+    # error and no log. A few ActionCues at one instant are more than that.
+    BUS_BUFFER_MESSAGES = 4096
+
     def __init__(self, hub_address: str, mode=NngBusHub.Mode.LISTENER):
         """
         Initialize NodesHub.
@@ -104,6 +110,26 @@ class NodesHub(NngBusHub):
 
         # Callback for when operations are received
         self._on_operation_received: Optional[dict[OperationType, Callable]] = None
+
+    async def start_listener(self):
+        await super().start_listener()
+        self._set_bus_buffers()
+
+    async def start_dialer(self):
+        await super().start_dialer()
+        self._set_bus_buffers()
+
+    def _set_bus_buffers(self) -> None:
+        """Right after listen() / dial(), with no await in between. The size
+        is the socket's: a pipe that exists already takes it, and so does the
+        pipe of a reconnect."""
+        self.connection.recv_buffer_size = self.BUS_BUFFER_MESSAGES
+        self.connection.send_buffer_size = self.BUS_BUFFER_MESSAGES
+        Logger.info(
+            f"NNG {self.mode.value} buffers: receive "
+            f"{self.connection.recv_buffer_size}, send "
+            f"{self.connection.send_buffer_size} messages"
+        )
 
     #########################
     # Nodes communication
@@ -148,6 +174,13 @@ class NodesHub(NngBusHub):
         if set. Should be run as a background task.
 
         The callback receives: (sender, message)
+
+        After a handled message the controller only yields: 10 ms after each
+        one was a queue, 1.7 s long behind 20 ActionCues at one instant. A
+        node keeps the pause. It runs each command in a thread of its own and
+        those threads race for the command lock, so the pause is what keeps
+        two commands apart (1amfwm7k6dv ends that, and the pause with it).
+        get_operation() waits for a message, so neither loop is tight.
         """
         if not self._on_operation_received:
             Logger.warning("No operation callbacks set")
@@ -168,7 +201,8 @@ class NodesHub(NngBusHub):
                                 await callback(operation)
                             else:
                                 callback(operation)
-                await asyncio.sleep(0.01)  # Prevent tight loop
+                handled_by_controller = operation and self.mode is self.Mode.LISTENER
+                await asyncio.sleep(0 if handled_by_controller else 0.01)
 
             except Exception as e:
                 Logger.error(f"{type(e)} handling {operation}: {e}")
