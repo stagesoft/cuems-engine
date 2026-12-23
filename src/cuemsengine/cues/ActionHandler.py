@@ -238,7 +238,7 @@ class ActionHandler:
                 action=ActionType.UPDATE,
                 sender=ct.node_id,
                 target="action_cue_outcome",
-                data=dict(outcome),
+                data=public_outcome(outcome),
             )
             ct.send_operation(op, timeout=0.1)
         except Exception as exc:
@@ -387,6 +387,12 @@ class ActionHandler:
             # WHICH cue fired (the controller names it in its journal line).
             out["origin_cue_id"] = origin_cue_id
         return out
+
+
+def public_outcome(outcome: dict) -> dict:
+    """An outcome as it goes on the bus: without the keys that are private
+    to this process (they start with "_" and hold objects)."""
+    return {k: v for k, v in outcome.items() if not str(k).startswith("_")}
 
 
 # ---------------------------------------------------------------------------
@@ -576,12 +582,19 @@ def _toggle(action: str, action_cue: Any, target: Cue, mtc, frozen_mtc_ms) -> di
     reacts to 'applied')."""
     target_id = target.id
     value = action == "enable"
-    before = chain_pass.cue_enabled(target)
     p = getattr(action_cue, "_pass", None)
     root = getattr(p, "root_seq", 0) or 0
-    live = chain_pass.action_toggle(
-        target, value, _action_instant(action_cue, mtc, frozen_mtc_ms), root
-    )
+    instant = _action_instant(action_cue, mtc, frozen_mtc_ms)
+    # 1amfwm7k6dv (F4): the flag before, the write and the report are one
+    # hold of the flag lock, so a UI toggle is wholly before this action or
+    # wholly after it, and the report says what THIS write left. Nothing
+    # waits in the hold: chain_pass code and a log line only.
+    with chain_pass._FLAG_LOCK:
+        before = chain_pass.cue_enabled(target)
+        live = chain_pass.action_toggle(target, value, instant, root)
+        report = (
+            chain_pass.action_report(target, live) if bool(live) != before else None
+        )
     if bool(live) == before:
         return ActionHandler._action_result(
             "applied_no_change",
@@ -589,7 +602,13 @@ def _toggle(action: str, action_cue: Any, target: Cue, mtc, frozen_mtc_ms) -> di
             target_id,
             "Already enabled" if value else "Already disabled",
         )
-    return ActionHandler._action_result("applied", action, target_id)
+    out = ActionHandler._action_result("applied", action, target_id)
+    if report is not None:
+        # Private to this process (keys starting with "_" never go on the
+        # bus): the target OBJECT and the report made in the hold, for
+        # NodeEngine._action_result_sink.
+        out["_flag"] = (target, report)
+    return out
 
 
 def _handle_enable(

@@ -19,6 +19,8 @@ are read by duck typing (`prewait` / `postwait` with `.milliseconds_exact`,
   :func:`action_toggle`, :func:`common_enabled`, :func:`retire`, with the
   records a node keeps on a cue;
 - :func:`standby_after`: the standby cue a GO leaves (1amfwm7k6dv);
+- :class:`FlagHome`: what a node keeps for the flags of one load
+  (1amfwm7k6dv, the flag rule F1-F5);
 - :class:`StepOrder`: a node does what more than one node does in the order
   of the instants at which it is due;
 - :func:`as_enabled`, :func:`cue_enabled`, :func:`normalise_enabled`: a cue's
@@ -542,6 +544,70 @@ def script_cues(cuelist) -> dict:
             out.setdefault(str(cue_id), cue)
         todo[0:0] = [c for c in (getattr(cue, "contents", None) or []) if c is not None]
     return out
+
+
+class FlagHome:
+    """What a node keeps for the flags of the script of ONE load, from the
+    moment it has read that script (the swap) until it lets go of it (the
+    next load's teardown, an unload). Every cue of the script points at it
+    (``cue._flag_home``), so whoever writes a cue's flag knows, from the cue
+    alone, whether the node still holds that cue's script.
+
+    token: the load's token, as the controller sent it with the load
+        command; None when the load carried none (an older controller).
+    held: False once the node has let go of the script.
+    cues: ``{id text: cue}`` of that script.
+    n: ``{id text: number}``, the number of the last UI toggle applied to
+        each cue (F3).
+    count: how many flag reports the node has made for this script (F4).
+
+    Every field is read and written with _FLAG_LOCK held."""
+
+    __slots__ = ("token", "held", "cues", "n", "count")
+
+    def __init__(self, token, cues: dict):
+        self.token = token
+        self.held = True
+        self.cues = cues
+        self.n = {}
+        self.count = 0
+
+
+def hold(cuelist, token) -> FlagHome:
+    """The swap: the node now holds this script. Call with _FLAG_LOCK."""
+    home = FlagHome(token, script_cues(cuelist))
+    for cue in home.cues.values():
+        try:
+            cue._flag_home = home
+        except Exception as e:
+            Logger.error(f"cue {getattr(cue, 'id', cue)}: not held ({e})")
+    return home
+
+
+def held(cue) -> bool:
+    """Whether the node still holds the script ``cue`` belongs to. Call with
+    _FLAG_LOCK."""
+    d = getattr(cue, "__dict__", None)
+    home = d.get("_flag_home") if d else None
+    return home is not None and home.held
+
+
+def action_report(cue, live) -> dict | None:
+    """The report of a flag an ActionCue has just changed (F4), taken in the
+    hold of _FLAG_LOCK that wrote it: the flag that write left, the load's
+    token, the number of the cue's last UI toggle and the node's count.
+    None when the cue is not one of the script the node holds: nothing is
+    reported then, and nothing counted. Call with _FLAG_LOCK."""
+    if not held(cue):
+        return None
+    home = cue._flag_home
+    home.count += 1
+    return {
+        "enabled": bool(live),
+        "load": home.token,
+        "after": int(home.n.get(str(cue.id), 0)),
+        "c": home.count,
+    }
 
 
 # ---------------------------------------------------------------------------

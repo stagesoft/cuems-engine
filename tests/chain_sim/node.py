@@ -619,6 +619,8 @@ class SimNode:
         # 1amfwm7k6dv: the hook's counts, and this script held (no load token:
         # the driver's toggles carry none).
         node._init_entry_state()
+        with chain_pass._FLAG_LOCK:
+            node._flag_home = chain_pass.hold(self.script.cuelist, None)
         node.set_status = lambda *a, **k: None
         node.get_status = lambda *a, **k: None
         node._broadcast_nextcue = lambda *a, **k: None

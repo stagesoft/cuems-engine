@@ -92,6 +92,24 @@ def _make_node(script_cue="unset", next_cue_pointer=None):
     return node
 
 
+def _flag_outcome(cue, action_type="enable", token="load-1"):
+    """The outcome of an enable/disable ActionCue as ActionHandler emits it
+    for a cue of the script the node holds (1amfwm7k6dv, F4): the report is
+    made in the hold that wrote the flag and rides in ``_flag``."""
+    from cuemsengine.cues import chain_pass
+
+    with chain_pass._FLAG_LOCK:
+        cue._flag_home = chain_pass.FlagHome(token, {str(cue.id): cue})
+        cue.enabled = action_type == "enable"
+        report = chain_pass.action_report(cue, cue.enabled)
+    return {
+        "action_type": action_type,
+        "status": "applied",
+        "target_id": cue.id,
+        "_flag": (cue, report),
+    }
+
+
 def _wait_until(cond, timeout=2.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -319,9 +337,7 @@ class TestArmWithEnabledGuard:
 
         def from_the_action_sink(node, cue, ch):
             with patch("cuemsengine.cues.ActionHandler.ACTION_HANDLER"):
-                node._action_result_sink(
-                    {"action_type": "enable", "status": "applied", "target_id": "cue-1"}
-                )
+                node._action_result_sink(_flag_outcome(cue))
 
         cue, args = self._spawned_with(from_the_action_sink)
         assert args == (cue, 1, 5)
@@ -355,11 +371,12 @@ class TestActionResultSinkEnableDisable:
         node = _make_node(script_cue=cue)
         with patch("cuemsengine.NodeEngine.CUE_HANDLER") as ch:
             ch.find_armed_cue.return_value = False
-            self._sink(
-                node,
-                {"action_type": "enable", "status": "applied", "target_id": cue.id},
+            self._sink(node, _flag_outcome(cue))
+            node._notify_cue_enabled.assert_called_once_with(
+                cue.id,
+                True,
+                report={"enabled": True, "load": "load-1", "after": 0, "c": 1},
             )
-            node._notify_cue_enabled.assert_called_once_with(cue.id, True)
             assert _wait_until(lambda: ch.arm.called)
             _join_rearm(cue.id)
             ch.arm.assert_called_once_with(
@@ -382,24 +399,45 @@ class TestActionResultSinkEnableDisable:
             _join_rearm(cue.id)
             ch.arm.assert_not_called()
 
-    def test_script_none_still_notifies(self):
+    # F4 (1amfwm7k6dv): a node reports a flag only for a cue of the script
+    # it holds. An outcome with no ``_flag`` is one whose target was not such
+    # a cue when the handler wrote: nothing is reported, armed or disarmed.
+
+    def test_script_none_reports_nothing(self):
         node = _make_node(script_cue=None)
-        with patch("cuemsengine.NodeEngine.CUE_HANDLER"):
+        with patch("cuemsengine.NodeEngine.CUE_HANDLER") as ch:
             self._sink(
                 node,
                 {"action_type": "enable", "status": "applied", "target_id": "cue-x"},
             )
-            node._notify_cue_enabled.assert_called_once_with("cue-x", True)
+            node._notify_cue_enabled.assert_not_called()
+            ch.arm.assert_not_called()
 
-    def test_cue_not_found_still_notifies(self):
+    def test_cue_not_found_reports_nothing(self):
         node = _make_node()  # script.find -> None
         with patch("cuemsengine.NodeEngine.CUE_HANDLER") as ch:
             self._sink(
                 node,
                 {"action_type": "disable", "status": "applied", "target_id": "cue-x"},
             )
-            node._notify_cue_enabled.assert_called_once_with("cue-x", False)
+            node._notify_cue_enabled.assert_not_called()
             ch.disarm.assert_not_called()
+
+    def test_a_script_let_go_since_the_write_is_reported_and_nothing_armed(self):
+        """The report was made while the script was held, so it goes out; the
+        teardown that began since takes everything, so nothing is armed."""
+        from cuemsengine.cues import chain_pass
+
+        cue = _FakeCue()
+        node = _make_node(script_cue=cue)
+        node._apply_cue_enabled_side_effects = _MM()
+        outcome = _flag_outcome(cue)
+        with chain_pass._FLAG_LOCK:
+            cue._flag_home.held = False
+        with patch("cuemsengine.NodeEngine.CUE_HANDLER"):
+            self._sink(node, outcome)
+        node._notify_cue_enabled.assert_called_once()
+        node._apply_cue_enabled_side_effects.assert_not_called()
 
     def test_side_effect_failure_does_not_starve_notify(self):
         cue = _FakeCue()
@@ -407,10 +445,11 @@ class TestActionResultSinkEnableDisable:
         node._apply_cue_enabled_side_effects = _MM(side_effect=RuntimeError("boom"))
         # Must not raise (a raise would be swallowed by _emit_outcome and
         # previously starved the notify)
-        self._sink(
-            node, {"action_type": "enable", "status": "applied", "target_id": cue.id}
+        outcome = _flag_outcome(cue)
+        self._sink(node, outcome)
+        node._notify_cue_enabled.assert_called_once_with(
+            cue.id, True, report=outcome["_flag"][1]
         )
-        node._notify_cue_enabled.assert_called_once_with(cue.id, True)
 
 
 class TestHandleCueEnabledDelegates:
