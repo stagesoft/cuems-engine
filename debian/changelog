@@ -1,3 +1,16 @@
+cuems-engine (0.1.0rc6-15) bookworm; urgency=medium
+
+  * Merge rc_1 into debian/bookworm (0.1.0rc6-15, PR #77): a video clip wider
+    in proportion than the whole canvas of its node is drawn at its right
+    size (1amfwm7pyft). It came out too small: on a node with one 1920x1080
+    output a 1920x804 clip was drawn 1430x598, and on a 1024x768 one every
+    16:9 clip was at 75 %. Other clips do not change.
+  * UPGRADE NOTE: on a node with a single output, or stacked ones, clips wider
+    than the canvas now look bigger. A show whose cue sizes were adjusted by
+    eye to make up for this needs those cues reviewed (1amfwm7pyft).
+
+ -- Ion Reguera <ion@stagelab.coop>  Wed, 23 Dec 2026 13:53:01 +0100
+
 cuems-engine (0.1.0rc6-14) bookworm; urgency=medium
 
   * Merge rc_1 into debian/bookworm (0.1.0rc6-14, PR #74): the warning for a
