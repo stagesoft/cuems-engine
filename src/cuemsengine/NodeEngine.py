@@ -657,6 +657,13 @@ class NodeEngine(BaseEngine):
         if arrived is None:
             arrived = monotonic()
         timed = command in self._TIMED_GO_COMMANDS
+        delay = test_knobs.delay_command_ms(command)
+        if delay:
+            # 1amfwm7k6dv (test knob, inert in production): this command's
+            # turn comes late, and what is received meanwhile is received
+            # before it runs (a STOP after a GO).
+            Logger.warning(f"TEST KNOB: {command} waits {delay:.0f} ms for its turn")
+            sleep(delay / 1000.0)
         with self._command_lock:
             acquired = monotonic()
             if timed:
