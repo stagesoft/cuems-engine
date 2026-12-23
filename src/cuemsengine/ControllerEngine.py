@@ -733,15 +733,13 @@ class ControllerEngine(BaseEngine):
                     return
                 # 1amfwm7k6dv (F7): a report that names a load counts only
                 # for the load the controller holds; one that names none (an
-                # older node) counts as before.
+                # older node) counts for any. With no load held none counts.
                 with self._standby_lock:
                     token = self._load_token
-                    if "load" in operation.data and (
-                        token is None or operation.data.get("load") != token
-                    ):
+                    if token is None or operation.data.get("load", token) != token:
                         Logger.info(
-                            f"Ignoring armed_ready from {sender}: it is for "
-                            "another load"
+                            f"Ignoring armed_ready from {sender}: it is not for "
+                            "the load held"
                         )
                         return
                     with self._cluster_lock:
@@ -1672,28 +1670,30 @@ class ControllerEngine(BaseEngine):
     def load_project(self, project_name, context=None, deploy_only=False):
         run = object()
         refused = None
-        with self._standby_lock:
-            if self.get_status("running") == "yes":
-                refused = " while running. Stop playback first."
-            elif self._load_run is not None:
-                # The editor's loads and unloads come one at a time; this is
-                # the OSC load path crossing one of them.
-                refused = ": another load or unload is in progress."
-            else:
-                Logger.info(f"Loading project {project_name}")
-                # From here until the table is made there is no token, no
-                # table and no standby cue, and GO is closed: a GO, a toggle,
-                # a selection or a node's report in between finds nothing of
-                # the previous project to act on.
-                self._load_run = run
-                self._bump_run_seq("load")
-                self._close_go()
-                self._forget_flags()
-                self._set_standby(None, "load")
-                self._want_timecode("stop")
-        if refused is not None:
-            return self._refuse_load(project_name, refused, context, deploy_only)
+        # The hold is inside the try: a load that raises in it leaves no
+        # marker behind, which would refuse every later one.
         try:
+            with self._standby_lock:
+                if self.get_status("running") == "yes":
+                    refused = " while running. Stop playback first."
+                elif self._load_run is not None:
+                    # The editor's loads and unloads come one at a time; this
+                    # is the OSC load path crossing one of them.
+                    refused = ": another load or unload is in progress."
+                else:
+                    Logger.info(f"Loading project {project_name}")
+                    # From here until the table is made there is no token, no
+                    # table and no standby cue, and GO is closed: a GO, a
+                    # toggle, a selection or a node's report in between finds
+                    # nothing of the previous project to act on.
+                    self._load_run = run
+                    self._bump_run_seq("load")
+                    self._close_go()
+                    self._forget_flags()
+                    self._set_standby(None, "load")
+                    self._want_timecode("stop")
+            if refused is not None:
+                return self._refuse_load(project_name, refused, context, deploy_only)
             return self._load_project_run(project_name, context, deploy_only)
         finally:
             with self._standby_lock:
@@ -1915,7 +1915,10 @@ class ControllerEngine(BaseEngine):
         # leaves ("" for none). If the walk fails the GO goes out without
         # ``next`` (each node walks from the named cue itself) and the
         # controller's standby cue stays where it is, with an ERROR.
+        # The standby cue moves only once the GO is queued: a GO that fails
+        # before that is lost, but the next press starts the same cue.
         go_value["cue"] = str(cue.id)
+        after = cue
         try:
             after = chain_pass.standby_after(cue)
         except Exception as e:
@@ -1925,7 +1928,6 @@ class ControllerEngine(BaseEngine):
             )
         else:
             go_value["next"] = str(after.id) if after is not None else ""
-            self._set_standby(after, "go")
         if self.mtc_listener is not None:
             if self.mtc_listener.is_receiving():
                 now = self._interpolated_mtc_ms()
@@ -1944,7 +1946,12 @@ class ControllerEngine(BaseEngine):
         # Forward GO to NodeEngine via NNG (needed when called from editor;
         # when called from WebSocket the comms layer also forwards, but the
         # NodeEngine's run_command is idempotent so a double-call is harmless)
-        self._forward_command_to_nodes("/engine/command/go", go_value)
+        # ``load``: a node that holds another load starts nothing.
+        self._forward_command_to_nodes(
+            "/engine/command/go", go_value, extra={"load": self._load_token}
+        )
+        if after is not cue:
+            self._set_standby(after, "go")
 
         Logger.info("GO command processed")
         return True
@@ -2031,7 +2038,11 @@ class ControllerEngine(BaseEngine):
                 return
             self._set_standby(cue, "selection")
             if self._load_sent:
-                self._forward_command_to_nodes("/engine/command/setnextcue", cue_id)
+                self._forward_command_to_nodes(
+                    "/engine/command/setnextcue",
+                    cue_id,
+                    extra={"load": self._load_token},
+                )
 
     def _cue_enabled_handler(self, value):
         """Handle cue_enabled toggle from UI.

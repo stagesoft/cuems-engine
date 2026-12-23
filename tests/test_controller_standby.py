@@ -13,7 +13,7 @@ load's answer included; ``armed`` and the timecode (E8).
 import logging
 import threading
 from contextlib import contextmanager
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -246,7 +246,7 @@ def test_a_selection_is_the_standby_cue_enabled_or_not(ctrl):
     ctrl._setnextcue_handler(C.upper())
     assert ctrl._standby is ctrl.script.find(C)
     assert ctrl.get_status("nextcue") == C
-    assert _sent(ctrl)[-1] == ("setnextcue", C, {})
+    assert _sent(ctrl)[-1] == ("setnextcue", C, {"load": _token(ctrl)})
 
 
 @pytest.mark.parametrize("value", [kit.cue_id("Z"), "", None, "not-an-id"])
@@ -288,6 +288,37 @@ def test_a_go_names_its_cue_and_leaves_the_next_standby_cue(ctrl):
         (kit.cue_id("D"), ""),
     ]
     assert ctrl._standby is None and ctrl.get_status("nextcue") == ""
+
+
+def test_a_go_and_a_selection_name_the_load_they_are_for(ctrl):
+    _load(ctrl)
+    ctrl._setnextcue_handler(kit.cue_id("B"))
+    ctrl.go_script(None)
+    beside = {name: extra for name, _, extra in _sent(ctrl)}
+    assert beside["go"]["load"] == beside["setnextcue"]["load"] == _token(ctrl)
+    assert _token(ctrl) is not None
+
+
+def test_a_go_that_fails_before_it_is_sent_keeps_the_standby_cue(ctrl):
+    """The next press starts the same cue: none is skipped."""
+    _load(ctrl)
+    with (
+        patch.object(ctrl, "_go_lead_ms", side_effect=RuntimeError("clock")),
+        pytest.raises(RuntimeError, match="clock"),
+    ):
+        ctrl.go_script(None)
+    assert _sent(ctrl, "go") == []
+    assert ctrl._standby is ctrl.script.find(A)
+
+    listener = MagicMock()
+    listener.is_receiving.side_effect = [False, RuntimeError("clock")]
+    with (
+        patch.object(ctrl, "mtc_listener", listener),
+        pytest.raises(RuntimeError, match="clock"),
+    ):
+        ctrl.go_script(None)
+    assert _sent(ctrl, "go") == []
+    assert ctrl._standby is ctrl.script.find(A)
 
 
 def test_a_go_with_no_standby_cue_sends_nothing_and_writes_nothing(ctrl, caplog):
@@ -735,6 +766,16 @@ def test_a_load_is_taken_after_an_unload_whose_hold_raised(ctrl):
     assert ctrl.get_status("load") == "copy"
 
 
+def test_a_load_is_taken_after_a_load_whose_hold_raised(ctrl):
+    with (
+        patch.object(ctrl, "_close_go", side_effect=RuntimeError("hold")),
+        pytest.raises(RuntimeError, match="hold"),
+    ):
+        ctrl.load_project("show")
+    assert ctrl._load_run is None
+    assert _load(ctrl) is True
+
+
 def test_a_load_that_fails_clears_its_marker(ctrl):
     def fail():
         raise ValueError("bad script")
@@ -839,6 +880,22 @@ def test_a_report_after_an_unload_opens_nothing(ctrl):
     ctrl.unload_project("")
     _armed(ctrl, OWN, token=earlier)
     assert ctrl.get_status("armed") == "no" and not ctrl.tc.playing
+
+
+def test_an_older_nodes_report_opens_nothing_while_no_load_is_held(ctrl):
+    """It names no load: during a load's read, and during an unload's
+    cleanup, when the nodes of the load before are still the known ones."""
+    seen = []
+
+    def report(*args, **kwargs):
+        _armed(ctrl, OWN, token=None)
+        seen.append((ctrl.get_status("armed"), ctrl.tc.playing))
+
+    _load(ctrl)
+    _load(ctrl, project="copy", at_read=report)
+    with patch.object(ctrl, "reset_script", report):
+        ctrl.unload_project("")
+    assert seen == [("no", False), ("no", False)]
 
 
 def test_the_timecode_is_never_stopped_while_a_show_runs(ctrl):

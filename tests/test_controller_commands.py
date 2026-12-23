@@ -516,6 +516,7 @@ class TestGoScriptAnchor:
         controller.script = Mock()
         # 1amfwm7k6dv: a GO starts the controller's standby cue and names it.
         controller._standby = _standby_cue()
+        controller._load_token = "load-1"
 
     def test_does_not_forward_when_not_armed(self, controller):
         controller.set_status("armed", "no")
@@ -553,6 +554,7 @@ class TestGoScriptAnchor:
                     "cue": "cue-a",
                     "next": "",
                 },
+                extra={"load": "load-1"},
             )
 
     def test_forwards_only_run_seq_when_mtc_listener_is_none(self, controller):
@@ -577,6 +579,7 @@ class TestGoScriptAnchor:
                     "cue": "cue-a",
                     "next": "",
                 },
+                extra={"load": "load-1"},
             )
 
     def test_forwards_only_run_seq_for_none_value_without_mtc(self, controller):
@@ -592,6 +595,7 @@ class TestGoScriptAnchor:
                     "cue": "cue-a",
                     "next": "",
                 },
+                extra={"load": "load-1"},
             )
 
     def test_forwards_original_value_when_controller_mtc_is_dead(self, controller):
@@ -615,4 +619,5 @@ class TestGoScriptAnchor:
                     "cue": "cue-a",
                     "next": "",
                 },
+                extra={"load": "load-1"},
             )

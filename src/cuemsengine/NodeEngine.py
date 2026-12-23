@@ -1426,6 +1426,25 @@ class NodeEngine(BaseEngine):
                     " (kept for this load)"
                 )
 
+    def _other_load(self, what: str) -> bool:
+        """True, with one ERROR, when the command being run is for another
+        load than the one this node holds: a load this node could not make
+        leaves it with the previous script, and a duplicated project has the
+        same cue ids. No ``load`` (an older controller, or no record):
+        False, as before."""
+        rec = self._rec
+        want = rec.data.get("load") if rec is not None else None
+        with chain_pass._FLAG_LOCK:
+            home = self._flag_home
+            have = home.token if home is not None and home.held else None
+        if want is None or have == want:
+            return False
+        Logger.error(
+            f"{what} is for another load than the one this node holds "
+            f"({want}, here {have}): nothing done on this node"
+        )
+        return True
+
     def _named_standby(self):
         """The standby cue the load or STOP being run names: the cue, None
         when it names none (``""``), or OWN_FIRST when the command carries no
@@ -2318,6 +2337,8 @@ class NodeEngine(BaseEngine):
         if not self.script:
             Logger.warning("No script loaded, cannot set next cue.")
             return
+        if self._other_load("setnextcue"):
+            return
         cue = self.script.find(value)
         if cue:
             self.next_cue_pointer = cue
@@ -2725,6 +2746,11 @@ class NodeEngine(BaseEngine):
                 "GO not started: a STOP, a load or an unload was received after it"
             )
             self._go_note("overtaken")
+            return
+        if self._other_load("GO"):
+            if self._follow_relay is not None:
+                self._follow_relay.refuse_run(value)
+            self._go_note("another load")
             return
         named = value.get("cue") if isinstance(value, dict) else None
 

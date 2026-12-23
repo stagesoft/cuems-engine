@@ -76,6 +76,8 @@ def controller():
 
         # Default snapshot: both nodes adopted + required.
         engine._adopted_nodes = {CONTROLLER_UUID, SLAVE_UUID}
+        # A report counts only while the controller holds a load.
+        engine._load_token = "load-1"
         engine._required_nodes = {CONTROLLER_UUID, SLAVE_UUID}
         # initial-load path (vs re-arm-after-stop) so the armed_ready branch
         # takes the "All required nodes armed" log line, not the re-arm one.

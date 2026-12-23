@@ -14,6 +14,8 @@ import logging
 
 import pytest
 
+from cuemsengine.cues.FollowRelay import FollowRelay
+
 from . import go_kit as kit
 
 
@@ -231,6 +233,54 @@ def test_a_go_that_names_a_cue_the_node_does_not_hold_starts_nothing():
         assert node.pointer.name == "A"
         assert node.engine.get_status("running") == "no"
         node.handler.stop_all_cues.assert_not_called()
+
+
+def test_a_go_or_a_selection_of_another_load_does_nothing(caplog):
+    """A load this node could not make leaves it with the previous script,
+    and a duplicated project has the same cue ids: the names alone would
+    start the old project's cue."""
+    script = _abc()()
+    with kit.node(script, pointer=_find(script, "A")) as node:
+        node.engine._hold_script("one")
+        node.engine.set_status("running", "no")
+        with node.log("error") as log:
+            _run(node, "go", _go("B", "C"), load="two")
+            _run(node, "setnextcue", kit.cue_id("C"), load="two")
+        assert [line.split(" ", 1)[0] for line in log.lines()] == ["GO", "setnextcue"]
+        assert all("for another load" in line for line in log.lines())
+        assert node.started == [] and node.pointer.name == "A"
+        assert node.engine.get_status("running") == "no"
+
+        _run(node, "go", _go("B", "C"), load="one")
+        assert kit.names(node.started) == ["B"]
+
+
+def test_a_go_of_another_load_opens_no_follow_run():
+    """The receive hook opens the run at the GO's receipt, before the GO is
+    refused: left open, an Auto follow relayed from a node that did load
+    the project would enter this node's previous one."""
+    script = _abc()()
+    with kit.node(script, pointer=_find(script, "A")) as node:
+        relay = FollowRelay(node.handler, "n1", *(lambda *a: None for _ in range(5)))
+        node.engine._follow_relay = relay
+        node.engine._hold_script("one")
+        stops = relay.stops_received
+        _run(node, "go", _go("B", "C"), load="two")
+        assert relay.run_seq is None
+        assert relay.stops_received == stops  # no STOP to wait for
+
+        _run(node, "go", _go("B", "C"), load="one")
+        assert relay.run_seq == 1
+
+
+def test_a_refused_go_closes_only_the_run_it_opened():
+    relay = FollowRelay(None, "n1", *(lambda *a: None for _ in range(5)))
+    relay.begin_run({"run_seq": 2})
+    relay.refuse_run({"run_seq": 1})
+    relay.refuse_run(None)
+    assert relay.run_seq == 2
+    relay.refuse_run({"run_seq": 2})
+    assert relay.run_seq is None
 
 
 def test_a_go_with_a_cue_and_no_next_walks_to_the_next_cue_itself():
