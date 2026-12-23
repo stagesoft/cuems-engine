@@ -26,8 +26,8 @@ replaced:
   the fixture's `arm_ms` (the arm takes that long on this node) and `arm_fail`.
 - **The bus.** The driver delivers each command as the NNG receiver does: the
   receive hook `NodeEngine._on_command_received(name, value, sent_ms=…)` on this
-  process's main thread, in bus order, then (if not consumed) the command on a
-  thread of its own under `_command_lock`. What the node sends (a follow
+  process's main thread, in bus order, then (if not consumed) the command, one at a
+  time and in that order, under `_command_lock`, with the hook's record. What the node sends (a follow
   announcement or cancel, a `stop_project` STATUS) goes back to the driver.
 
 The patch points name today's engine internals; Step 2 of the plan may have to
@@ -321,6 +321,7 @@ class SimScript:
         from cuemsutils.cues.Cue import Cue
 
         Cue.__init__(self.cuelist)
+        _set(self.cuelist, "id", cue_id("the script's list"))
         _set(self.cuelist, "contents", top)
         self.by_id = {str(c.id): c for c in self.by_name.values()}
 
@@ -346,6 +347,9 @@ class SimNode:
         self.outbox: list = []
         self.standby: list = []
         self.cmd_threads: list = []
+        self._lane: list = []  # commands waiting for their turn
+        self._lane_busy = False
+        self._lane_lock = threading.Lock()
         self._check_api()
         self._install_logging()
         self.script = SimScript(self.scenario["script"], self.name)
@@ -612,6 +616,9 @@ class SimNode:
         node._go_what = []
         node._ui_seq = 0
         node.cm = SimpleNamespace(node_uuid=self.name, node_conf={"uuid": self.name})
+        # 1amfwm7k6dv: the hook's counts, and this script held (no load token:
+        # the driver's toggles carry none).
+        node._init_entry_state()
         node.set_status = lambda *a, **k: None
         node.get_status = lambda *a, **k: None
         node._broadcast_nextcue = lambda *a, **k: None
@@ -673,21 +680,35 @@ class SimNode:
             # an operator GO on a named cue: setnextcue, then the GO
             self.node.next_cue_pointer = self.script.by_name[value["entry"]]
             name, value = "go", value["go"]
-        consumed = False
+        rec = None
         try:
-            consumed = bool(
-                self.node._on_command_received(name, value, sent_ms=sent_ms)
-            )
+            rec = self.node._on_command_received(name, value, sent_ms=sent_ms)
         except Exception as e:  # NodeCommunications: never lose a command
             self.journal.append((self.clock.now, "ERROR", f"SIM: hook raised {e!r}"))
         self.clock.kick()
-        if consumed:
+        if rec is True:  # consumed by the hook (a follow)
             return
+        # One command at a time, in bus order (NNG-Commands). The thread ends
+        # when nothing is left: an idle one would never park on the clock.
+        with self._lane_lock:
+            self._lane.append((name, value, rec))
+            if self._lane_busy:
+                return
+            self._lane_busy = True
+        t = threading.Thread(target=self._drain, name="NNG-Commands", daemon=True)
+        t.start()
+        self.cmd_threads.append(t)
 
-        def run():
+    def _drain(self):
+        while True:
+            with self._lane_lock:
+                if not self._lane:
+                    self._lane_busy = False
+                    return
+                name, value, rec = self._lane.pop(0)
             try:
                 with self.node._command_lock:
-                    self.node._run_command_locked(name, value)
+                    self.node._run_command_locked(name, value, rec)
             except Exception:
                 self.journal.append(
                     (self.clock.now, "ERROR", "SIM: " + traceback.format_exc())
@@ -695,10 +716,6 @@ class SimNode:
             if name == "go":
                 p = self.node.next_cue_pointer
                 self.standby.append(getattr(p, "_sim_name", None) if p else None)
-
-        t = threading.Thread(target=run, name=f"Cmd:{name}", daemon=True)
-        t.start()
-        self.cmd_threads.append(t)
 
     def reply(self, stuck=None):
         out, self.outbox = self.outbox, []

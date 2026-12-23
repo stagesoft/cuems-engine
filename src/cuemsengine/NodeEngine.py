@@ -18,6 +18,7 @@ from cuemsutils.cues.MediaCue import MediaCue
 from cuemsutils.log import Logger, logged
 from cuemsutils.tools import media_sidecars
 
+from .comms.NodeCommunications import receive_record
 from .core.BaseEngine import BaseEngine
 from .cues import chain_pass, go_lead, loop_mode
 from .cues.CueHandler import CUE_HANDLER, CueHandler, _ArmWalk
@@ -47,6 +48,30 @@ from .tools.engine_version import engine_version
 from .tools.PortHandler import PORT_HANDLER
 
 VIDEOCOMPOSER_OSC_PORT_DEFAULT = 7000
+
+
+class _Rx:
+    """One command as the receive hook saw it (1amfwm7k6dv): made on the
+    comms thread when the command is RECEIVED, and queued with the command.
+    Its handler reads it (NodeEngine._rec) when the command's turn comes.
+
+    seq: the hook's count; name, value: the command; data: the operation's
+        whole data (the keys beside ``value``); ui: how many UI toggles the
+        node had received when this command arrived (a GO's root, E4);
+    t: monotonic() at receipt (the GO timing line counts the queue);
+    cue: for a UI toggle with a load token, the cue OBJECT the hook wrote
+        (None when the toggle was kept or refused)."""
+
+    __slots__ = ("seq", "name", "value", "data", "ui", "t", "cue")
+
+    def __init__(self, seq, name, value, data, ui):
+        self.seq = seq
+        self.name = name
+        self.value = value
+        self.data = data
+        self.ui = ui
+        self.t = monotonic()
+        self.cue = None
 
 
 def _append_output_latency_flag(args, player_conf: dict) -> str:
@@ -133,6 +158,24 @@ class NodeEngine(BaseEngine):
     _go_root_seq = 0
     _no_send_time_warned_gen = None
 
+    # 1amfwm7k6dv. The commands the hook makes a record of, and the ones that
+    # end a run or a load. _rx_seq: the hook's count. _last_end_seq: the count
+    # of the last stop / load / unload RECEIVED (its turn may not have come).
+    # _rec: the record of the command being run (under _command_lock; None
+    # for a command run with none: a direct call, a hook that failed).
+    # _kept: {token: {cue id: (n, enabled)}}, UI toggles of a load this node
+    # does not hold (yet), and _flag_home: chain_pass.FlagHome of the script
+    # it holds; both under chain_pass._FLAG_LOCK. _kept is made by
+    # _init_entry_state(): __init__ calls it, and the hook does on a shell
+    # built with object.__new__.
+    _RECORDED = ("go", "gocue", "stop", "load", "unload", "setnextcue", "cue_enabled")
+    _ENDS = ("stop", "load", "unload")
+    _rx_seq = 0
+    _last_end_seq = 0
+    _rec = None
+    _kept = None
+    _flag_home = None
+
     # stop_project (869fhjdq5): after this node reports an authored end of the
     # show, how long it waits for the controller's STOP before it logs that
     # the show is still running. Log only; the node never stops itself.
@@ -171,6 +214,7 @@ class NodeEngine(BaseEngine):
         # Cue ids that loop in legacy mode on this node for the loaded project
         # (no loop period in time, 869ejxng3); reported in every armed_ready.
         self._legacy_period: list[str] = []
+        self._init_entry_state()
         # with_cm=False (test shells) skips ConfigManager — no controller_ip/cm.
         if self.with_cm and hasattr(self, "cm") and hasattr(self, "controller_ip"):
             self.nng_hub_address = (
@@ -192,6 +236,15 @@ class NodeEngine(BaseEngine):
         else:
             self.nng_hub_address = None
             self.deploy_manager = None
+
+    def _init_entry_state(self) -> None:
+        """1amfwm7k6dv: the receive hook's counts and the flags of the load
+        this node holds (see the class defaults)."""
+        self._rx_seq = 0
+        self._last_end_seq = 0
+        self._rec = None
+        self._kept = {}
+        self._flag_home = None
 
     def start(self):
         self._log_versions()
@@ -285,25 +338,40 @@ class NodeEngine(BaseEngine):
         ACTION_HANDLER.finalize_node_layer_bindings()
         ACTION_HANDLER.set_result_sink(self._action_result_sink)
 
-    def _on_command_received(self, command_name: str, value, sent_ms=None) -> bool:
-        """Receive hook: runs for every command in BUS order, before its
-        command thread races the others for the command lock (869fc8ytz).
+    def _on_command_received(self, command_name: str, value, sent_ms=None, data=None):
+        """Receive hook: runs for every command in BUS order when it is
+        RECEIVED, before it is queued for its turn (869fc8ytz).
 
         A UI toggle sets its cue's flag here, with the controller's send time
-        (1amfwm7jnqf, D31 d, Design §3): toggles are taken in the order the
-        controller sent them, whatever order their command threads get the
-        lock. A GO records how many toggles came before it. A follow message
-        is applied here and consumed. GO records the controller's run
-        counter, STOP and load clear it and every pending follow -- here, so
-        a follow relayed before a STOP can never be applied after it. Must
-        not block."""
+        (1amfwm7jnqf, D31 d, Design §3): a toggle counts from its receipt,
+        not from its turn. A GO records how many toggles came before it. A
+        follow message is applied here and consumed. GO records the
+        controller's run counter, STOP and load clear it and every pending
+        follow -- here, so a follow relayed before a STOP can never be
+        applied after it. Must not block.
+
+        1amfwm7k6dv: ``data`` is the operation's whole data. Every command
+        that decides what plays or which cue is next gets a record here
+        (_record). Returns True when the message is consumed, else that
+        record (or None): NodeCommunications queues it with the command, and
+        the command's handler reads it as ``self._rec`` when its turn comes.
+        The commands run in the order they were received, so the record is
+        for what only the receipt knows: a GO is not started when a STOP, a
+        load or an unload was received after it, though its turn comes
+        first."""
+        rec = None
+        try:
+            rec = self._record(command_name, value, data)
+        except Exception as e:
+            # The command still runs, on its defaults.
+            Logger.error(f"No record kept for {command_name}: {e}")
         if command_name == "cue_enabled":
             self._receive_toggle(value, sent_ms)
         elif command_name == "go":
             self._go_root_seq = self._ui_seq
         relay = self._follow_relay
         if relay is None:
-            return False
+            return rec
         if command_name == "follow":
             try:
                 relay.on_message(value)
@@ -318,7 +386,31 @@ class NodeEngine(BaseEngine):
             relay.end_run(command_name)
             # The STOP (or load) a stop_project cue was waiting for.
             self._cancel_stop_project_watchdog()
-        return False
+        return rec
+
+    def _record(self, name, value, data):
+        """The record of one command, in bus order (the comms thread only).
+        None for a command nothing here needs a record of."""
+        if name not in self._RECORDED:
+            return None
+        if self._kept is None:
+            self._init_entry_state()
+        data = data if isinstance(data, dict) else {}
+        self._rx_seq += 1
+        rec = _Rx(self._rx_seq, name, value, data, self._ui_seq)
+        if name in self._ENDS:
+            self._last_end_seq = rec.seq
+            if name != "stop":
+                # A load: the toggles kept for any other load are dead. An
+                # unload: all of them are (D8).
+                keep = data.get("load") if name == "load" else None
+                with chain_pass._FLAG_LOCK:
+                    self._kept = {
+                        t: v
+                        for t, v in self._kept.items()
+                        if keep is not None and t == keep
+                    }
+        return rec
 
     def _receive_toggle(self, value, sent_ms) -> None:
         """A UI toggle, in the receive hook: the flag is set at once and a
@@ -399,16 +491,27 @@ class NodeEngine(BaseEngine):
             )
         )
 
-    def _handle_nng_command(self, command_name: str, value, address: str = None):
+    def _handle_nng_command(
+        self, command_name: str, value, address: str = None, rec=None
+    ):
         """Handle a command received via NNG from ControllerEngine.
+
+        Called by NodeCommunications' command thread, one command at a time
+        in the order they were received (1amfwm7k6dv); a player_control on
+        its own thread, which never waits for a load.
 
         Args:
             command_name: The command name (e.g., 'go', 'load', 'stop',
             'player_control')
             value: The command value
             address: The original OSC address (optional)
+            rec: the receive hook's record of this command; not given: the
+            one NodeCommunications queued with it (None on a direct call).
         """
-        arrived = monotonic()
+        if rec is None:
+            rec = receive_record()
+        # From its receipt: the GO timing line counts the queue too.
+        arrived = rec.t if rec is not None else monotonic()
         Logger.info(f"NNG command received: {command_name} = {repr(value)}")
 
         if command_name == "player_control" and address:
@@ -417,7 +520,7 @@ class NodeEngine(BaseEngine):
             self._handle_player_control_message(address, value)
         else:
             # Handle standard commands (go, load, stop)
-            self.run_command(command_name, value, arrived=arrived)
+            self.run_command(command_name, value, arrived=arrived, rec=rec)
 
     def _handle_player_control_message(self, address: str, value):
         """Handle player control messages received via NNG.
@@ -650,10 +753,15 @@ class NodeEngine(BaseEngine):
     # power-bridge's /gocue (setnextcue + go).
     _TIMED_GO_COMMANDS = ("go", "gocue")
 
-    def run_command(self, command, value, arrived: float | None = None):
+    def run_command(self, command, value, arrived: float | None = None, rec=None):
         """Run one command under _command_lock. ``arrived``: monotonic()
-        at the NNG handler's entry (now when not given). A GO logs how long
-        it waited for the lock and how long it held it (869feynrj step 3)."""
+        at the command's receipt (now when not given). A GO logs how long
+        it waited for the lock and how long it held it (869feynrj step 3).
+        ``rec``: the receive hook's record of this command (1amfwm7k6dv).
+
+        The bus commands come here one at a time, in the order they were
+        received (NodeCommunications' command thread). The lock is for the
+        callers beside it: the R4 test knob's thread, a direct call."""
         if arrived is None:
             arrived = monotonic()
         timed = command in self._TIMED_GO_COMMANDS
@@ -676,19 +784,22 @@ class NodeEngine(BaseEngine):
                     sleep(hold / 1000.0)
                     self._go_note("test hold", hold)
             try:
-                return self._run_command_locked(command, value)
+                return self._run_command_locked(command, value, rec)
             finally:
                 if timed:
                     self._log_go_timing(arrived, acquired, monotonic())
 
-    def _run_command_locked(self, command, value):
+    def _run_command_locked(self, command, value, rec=None):
         Logger.debug(f"NodeEngine executing command: {command}({repr(value)})")
         if command in self.commands_dict.keys():
             handler = self.commands_dict[command]
             if handler is not None:
+                # 1amfwm7k6dv: what the handler knows of its own receipt.
+                self._rec = rec
                 try:
                     handler(value)
                 finally:
+                    self._rec = None
                     if command in ("stop", "load", "unload") and self._follow_relay:
                         # The receive hook counted it received; until
                         # here this node's epochs still belonged to the
@@ -2414,6 +2525,8 @@ class NodeEngine(BaseEngine):
                 CUE_HANDLER.log_armed_inventory("GO")
 
     def _go_script(self, value):
+        # 1amfwm7k6dv: this GO's record, made by the receive hook.
+        rec = self._rec
         if not self.script:
             Logger.warning("No script loaded, cannot process GO command.")
             return
@@ -2426,6 +2539,14 @@ class NodeEngine(BaseEngine):
         # run_seq and lead_ms).
         self._last_go_value = value if isinstance(value, dict) else None
 
+        # 1amfwm7k6dv: a STOP, a load or an unload received AFTER this GO
+        # ends the run it belongs to, though its own turn comes after this.
+        if rec is not None and self._last_end_seq > rec.seq:
+            Logger.warning(
+                "GO not started: a STOP, a load or an unload was received after it"
+            )
+            self._go_note("overtaken")
+            return
         # Determine the cue to go
         if not self.ongoing_cue:
             # First GO - use next_cue_pointer (may have been overridden by
@@ -2458,7 +2579,9 @@ class NodeEngine(BaseEngine):
         entry = cue_to_go
         layout = chain_pass.layout(entry, GO_mtc, CueHandler._advance_mode(entry))
         first, arrival = CueHandler._first_local_in(layout)
-        root = int(getattr(self, "_go_root_seq", 0) or 0)
+        # E4: the toggles received before THIS GO (its own record), not
+        # before the last GO the hook has seen.
+        root = int(rec.ui if rec is not None else getattr(self, "_go_root_seq", 0) or 0)
 
         if first is None:
             # Nothing of this pass is this node's. The pass still has its
@@ -2653,9 +2776,12 @@ class NodeEngine(BaseEngine):
             self._test_injecting = False
 
     def _test_inject(self, command: str, value) -> None:
-        """A bus command as it arrives: the receive hook, then the handler."""
-        if not self._on_command_received(command, value):
-            self._handle_nng_command(command, value)
+        """A bus command as it arrives: the receive hook, then the handler,
+        with the hook's record. On the knob's own thread: it does not wait in
+        the command queue, only for the command lock."""
+        rec = self._on_command_received(command, value)
+        if rec is not True:
+            self._handle_nng_command(command, value, rec=rec or None)
 
     def stop_playback(self, value=None):
         """Stop playback, full cleanup, then re-arm so GO is available again.

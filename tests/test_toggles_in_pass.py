@@ -203,7 +203,7 @@ class TestToggleInTheHook:
             consumed = node._on_command_received(
                 "cue_enabled", f"{CUE_ID} 0", sent_ms=10_000.0
             )
-        assert consumed is False  # the command thread still runs
+        assert consumed is not True  # the command thread still runs
         assert cue.enabled is False
         assert node._ui_seq == 1
         assert chain_pass.common_enabled(cue, 10_000.0 + W, 0) is True
@@ -223,7 +223,7 @@ class TestToggleInTheHook:
         node = _node(cue, relay=relay)
         assert (
             node._on_command_received("cue_enabled", f"{CUE_ID} 0", sent_ms=9_998.0)
-            is False
+            is not True
         )
         assert cue.enabled is False
         relay.on_message.assert_not_called()
@@ -320,14 +320,15 @@ class TestToggleInTheHook:
             consumed = node._on_command_received(
                 "cue_enabled", f"{CUE_ID} 0", sent_ms=19_998.0
             )
-        assert consumed is False
+        assert consumed is not True
         assert cue.enabled is False
         assert log.warning.called or log.error.called
 
     def test_a_malformed_value_changes_nothing(self):
         cue = _plain_cue(enabled=True)
         node = _node(cue)
-        assert node._on_command_received("cue_enabled", "garbage", sent_ms=1.0) is False
+        consumed = node._on_command_received("cue_enabled", "garbage", sent_ms=1.0)
+        assert consumed is not True
         assert cue.enabled is True
         assert node._ui_seq == 0
 

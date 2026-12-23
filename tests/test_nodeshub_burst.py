@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from cuemsengine.comms.NodeCommunications import NodeCommunications
 from cuemsengine.comms.NodesHub import (
     ActionType,
     NodeOperation,
@@ -162,13 +163,55 @@ def _pauses(monkeypatch, mode, messages):
     return pauses
 
 
-def test_the_controller_does_not_pause_between_messages(monkeypatch):
+@pytest.mark.parametrize("mode", [NodesHub.Mode.LISTENER, NodesHub.Mode.DIALER])
+def test_neither_end_pauses_between_messages(monkeypatch, mode):
     """10 ms after each one is a queue: 1.7 s behind 20 ActionCues."""
-    assert _pauses(monkeypatch, NodesHub.Mode.LISTENER, 5) == [0] * 5
+    assert _pauses(monkeypatch, mode, 5) == [0] * 5
 
 
-def test_a_node_still_pauses_between_commands(monkeypatch):
-    """A node runs each command in a thread of its own, and those threads race
-    for the command lock: the pause keeps two commands apart. It goes when a
-    node runs its commands one at a time (1amfwm7k6dv)."""
-    assert _pauses(monkeypatch, NodesHub.Mode.DIALER, 5) == [0.01] * 5
+def test_two_commands_received_back_to_back_run_in_the_order_received():
+    """What a node's pause stood in for: its receiver takes the second command
+    at once, and the second still does not start before the first has ended,
+    however long the first takes."""
+    comms = NodeCommunications("tcp://127.0.0.1:1", "node")
+    ran, done = [], threading.Event()
+
+    def callback(command, value, address):
+        ran.append(("start", command))
+        if command == "load":
+            time.sleep(0.2)
+        ran.append(("end", command))
+        if command == "unload":
+            done.set()
+
+    comms.set_command_callback(callback)
+    waiting = [
+        NodeOperation(
+            type=OperationType.COMMAND,
+            action=ActionType.UPDATE,
+            sender="controller",
+            target=command,
+            data={"value": "", "address": f"/engine/command/{command}"},
+        )
+        for command in ("load", "unload")
+    ]
+
+    async def receive():
+        async def get_operation():
+            if not waiting:
+                raise asyncio.CancelledError
+            return waiting.pop(0)
+
+        comms.nng_hub.get_operation = get_operation
+        with pytest.raises(asyncio.CancelledError):
+            await comms.nng_hub.start_message_receiver()
+
+    asyncio.run(receive())
+    assert done.wait(5)
+    assert ran == [
+        ("start", "load"),
+        ("end", "load"),
+        ("start", "unload"),
+        ("end", "unload"),
+    ]
+    comms._commands.stop()

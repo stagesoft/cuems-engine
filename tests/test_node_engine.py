@@ -431,7 +431,7 @@ class TestHandleCueEnabledDelegates:
 
         assert (
             node._on_command_received("cue_enabled", f"{cue.id} 0", sent_ms=995.0)
-            is False
+            is not True
         )  # the command thread still runs
         assert cue.enabled is False  # set in the hook, at once
 

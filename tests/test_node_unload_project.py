@@ -144,7 +144,7 @@ def test_receive_hook_ends_the_run(command):
     relay = SimpleNamespace(end_run=MagicMock(), begin_run=MagicMock())
     ne._follow_relay = relay
     with patch.object(ne, "_cancel_stop_project_watchdog") as wd:
-        assert ne._on_command_received(command, "") is False
+        assert ne._on_command_received(command, "") is not True
     relay.end_run.assert_called_once_with(command)
     wd.assert_called_once()
 

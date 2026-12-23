@@ -122,7 +122,7 @@ class TestWatchdog:
         timer = MagicMock()
         ne._stop_project_watchdog = timer
         consumed = ne._on_command_received(command, None)
-        assert consumed is False
+        assert consumed is not True
         timer.cancel.assert_called_once()
         assert ne._stop_project_watchdog is None
         ne._follow_relay.end_run.assert_called_once_with(command)
