@@ -3161,8 +3161,12 @@ class CueHandler:
             and pass_ is not None
             and cue.post_go == "go"
             and not cue._stop_requested
-            and getattr(cue, "_go_generation", 0) == go_gen
+            and (
+                getattr(cue, "_go_generation", 0) == go_gen
+                or self._dispatched_in(cue, pass_)
+            )
         ):
+            handed_on = False
             try:
                 # THIS node's next cue of the pass's layout, enabled or not,
                 # at its own arrival (Design §1).
@@ -3181,10 +3185,17 @@ class CueHandler:
                             pass_=pass_,
                             arm_epoch=arm_epoch,
                         )
+                    handed_on = post_go_thread is not None or self._dispatched_in(
+                        next_cue, pass_
+                    )
             except Exception as e:
                 # The chain is downstream work; losing it must not cost THIS
                 # cue its own reveal.
                 Logger.error(f"Chain dispatch from cue {cue.id} failed: {e}")
+            if not handed_on:
+                self._release_held_steps(cue, pass_)
+        elif unroll and pass_ is not None and cue.post_go == "go":
+            self._release_held_steps(cue, pass_)
 
         # A silent thread (Design §2): an audio or video cue disabled at its
         # dispatch. It keeps its place, its waits and its post_go; it sets
@@ -3918,6 +3929,12 @@ class CueHandler:
         if arrival is None:
             return not getattr(cue, "enabled", True)
         return not CueHandler._common(cue, arrival + cue.prewait.milliseconds_exact)
+
+    @staticmethod
+    def _dispatched_in(cue: Cue, p) -> bool:
+        return getattr(cue, "_pass", None) is p and (
+            getattr(cue, "_go_epoch", 0) == p.epoch
+        )
 
     def _release_held_steps(self, cue: Cue, p) -> None:
         """The cues behind a stop_project that holds them back do nothing in
