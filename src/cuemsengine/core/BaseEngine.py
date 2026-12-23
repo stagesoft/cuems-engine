@@ -546,8 +546,84 @@ class BaseEngine(SignalEngine):
                 return None
         return cue
 
+    def _link_item(self, cuelist: CueList, index: int, item, cues: dict) -> None:
+        """Set one item's target fields (``target``, ``_target_object``) and,
+        for an ActionCue, its ``_action_target_object``. ``cues`` is the
+        script's ``{id text: cue}`` map (chain_pass.script_cues): one lookup
+        per explicit target, not a walk of the whole script (1amfwm7k6dv)."""
+        if item.target is None or item.target == "":
+            if (index + 1) == len(cuelist.contents):
+                """
+                If the item is the last in the cuelist we leave the
+                target fields as None
+                """
+                item.target = None
+                item._target_object = None
+            else:
+                next_item = cuelist.contents[index + 1]
+                if next_item is not None:
+                    item.target = next_item.id
+                    item._target_object = next_item
+                else:
+                    item.target = None
+                    item._target_object = None
+        else:
+            item._target_object = cues.get(str(item.target))
+            if item._target_object is None:
+                Logger.warning(
+                    f"{type(item).__name__} {item.id} has target"
+                    f" {item.target} that could not be found in"
+                    " the script (deleted?)"
+                )
+
+        Logger.debug(
+            f"Target object for {type(item)} {item.id} is" f"{item._target_object}"
+        )
+        if isinstance(item, ActionCue):
+            item._action_target_object = (
+                cues.get(str(item.action_target)) if item.action_target else None
+            )
+            if item._action_target_object is None and item.action_target:
+                Logger.warning(
+                    f"ActionCue {item.id} has action_target"
+                    f" {item.action_target} that could not be"
+                    " found in the script (deleted?)"
+                )
+
+    def link_script(self) -> dict:
+        """Link every item of the loaded script to its target, as
+        initial_cuelist_process does, and nothing else: no arm and no
+        localize_cue. For the controller, which only walks the links
+        (chain_pass.standby_after). An item that raises is logged and the
+        next one is linked. Returns the script's ``{id text: cue}`` map."""
+        cuelist = getattr(self.script, "cuelist", None) if self.script else None
+        cues = chain_pass.script_cues(cuelist)
+        todo = [cuelist]
+        while todo:
+            current = todo.pop(0)
+            contents = getattr(current, "contents", None) or []
+            for index, item in enumerate(contents):
+                if item is None:
+                    continue
+                if isinstance(item, CueList):
+                    todo.append(item)
+                try:
+                    self._link_item(current, index, item, cues)
+                except Exception as e:
+                    Logger.error(
+                        f"Error linking item at index {index} in cuelist "
+                        f"{getattr(current, 'id', None)}: {e}"
+                    )
+        return cues
+
+    #: initial_cuelist_process(standby=...): no cue was named, arm from the
+    #: list's own first enabled cue, as every nested list does.
+    OWN_FIRST = object()
+
     @logged
-    def initial_cuelist_process(self, cuelist: CueList = None):
+    def initial_cuelist_process(
+        self, cuelist: CueList = None, standby=OWN_FIRST, cues: dict = None
+    ):
         """
         Review all the items recursively to update target uuids and objects
         and to load all the "loaded" flagged
@@ -559,6 +635,8 @@ class BaseEngine(SignalEngine):
 
         if cuelist is None:
             cuelist = self.script.cuelist
+        if cues is None:
+            cues = chain_pass.script_cues(self.script.cuelist)
         Logger.info(f"Processing {type(cuelist).__name__}: {cuelist.id}")
         if (
             not hasattr(cuelist, "contents")
@@ -580,47 +658,10 @@ class BaseEngine(SignalEngine):
 
             try:
                 if isinstance(item, CueList):
-                    self.initial_cuelist_process(item)
+                    self.initial_cuelist_process(item, cues=cues)
 
                 item.localize_cue(self.cm.node_uuid)
-
-                if item.target is None or item.target == "":
-                    if (index + 1) == len(cuelist.contents):
-                        """
-                        If the item is the last in the cuelist we leave the
-                        target fields as None
-                        """
-                        item.target = None
-                        item._target_object = None
-                    else:
-                        next_item = cuelist.contents[index + 1]
-                        if next_item is not None:
-                            item.target = next_item.id
-                            item._target_object = next_item
-                        else:
-                            item.target = None
-                            item._target_object = None
-                else:
-                    item._target_object = self.script.find(item.target)
-                    if item._target_object is None:
-                        Logger.warning(
-                            f"{type(item).__name__} {item.id} has target"
-                            f" {item.target} that could not be found in"
-                            " the script (deleted?)"
-                        )
-
-                Logger.debug(
-                    f"Target object for {type(item)} {item.id} is"
-                    f"{item._target_object}"
-                )
-                if isinstance(item, ActionCue):
-                    item._action_target_object = self.script.find(item.action_target)
-                    if item._action_target_object is None and item.action_target:
-                        Logger.warning(
-                            f"ActionCue {item.id} has action_target"
-                            f" {item.action_target} that could not be"
-                            " found in the script (deleted?)"
-                        )
+                self._link_item(cuelist, index, item, cues)
 
             except Exception as e:
                 Logger.error(
