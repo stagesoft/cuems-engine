@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+-->
+
 # cuems-engine
 
 **Timecode-driven audio, video, and DMX cueing engine with OSCQuery control.**
@@ -161,8 +167,8 @@ After the last cue the engine keeps `running = yes` by design: the operator deci
 
 `FadeCue` dispatches a `/gradient/start_fade` UDP OSC datagram to
 `gradient-motiond` via `GradientClient` (direct localhost UDP, not NNG).
-The engine does not poll for fade completion — it seeds `_end_mtc` on the
-FadeCue at dispatch time and `loop_fadeCue` holds the cue runner alive by
+The engine does not poll for fade completion — it sets `_end_mtc` on the
+FadeCue at its setup, on every node, and `loop_fadeCue` holds the cue runner alive by
 MTC-polling until the fade duration elapses. The daemon is a pure sink; no
 status messages flow back.
 
