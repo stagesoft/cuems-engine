@@ -591,6 +591,7 @@ def _toggle(action: str, action_cue: Any, target: Cue, mtc, frozen_mtc_ms) -> di
     value = action == "enable"
     p = getattr(action_cue, "_pass", None)
     root = getattr(p, "root_seq", 0) or 0
+    place = p.place_of(action_cue) if p is not None else None
     instant = _action_instant(action_cue, mtc, frozen_mtc_ms)
     # 1amfwm7k6dv (F4): the flag before, the write and the report are one
     # hold of the flag lock, so a UI toggle is wholly before this action or
@@ -598,7 +599,7 @@ def _toggle(action: str, action_cue: Any, target: Cue, mtc, frozen_mtc_ms) -> di
     # waits in the hold: chain_pass code and a log line only.
     with chain_pass._FLAG_LOCK:
         before = chain_pass.cue_enabled(target)
-        live = chain_pass.action_toggle(target, value, instant, root)
+        live = chain_pass.action_toggle(target, value, instant, root, place)
         report = (
             chain_pass.action_report(target, live) if bool(live) != before else None
         )

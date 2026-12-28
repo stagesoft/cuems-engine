@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from cuemsutils.cues import AudioCue, CueList
+from cuemsutils.cues import ActionCue, AudioCue, CueList
 from cuemsutils.cues.FadeCue import FadeCue
 from cuemsutils.tools.CTimecode import CTimecode
 
@@ -342,6 +342,49 @@ class TestATargetSwitchedOff:
         assert (out.handover, out.sent) == (LENGTH, int(here))
 
 
+class TestADisableActionAtTheInstantTheTargetDecides:
+    """Code review, finding 1. A ``disable`` action and the target in one
+    pass: the steps of a node run in the order of their instants, then of
+    their places in the pass, so the action comes first or second for every
+    node, and the target is off or pending."""
+
+    def _go(self, here, pre_ms, action_first=True):
+        """GO at the anchor; the action acts there; the target starts
+        ``pre_ms`` after it. Then a fade at START."""
+        ch = _new_ch()
+        t = _target(here=here)
+        anchor = START - 5000
+        t.prewait = f"00:00:0{pre_ms // 1000}.{pre_ms % 1000:03d}"
+        a = ActionCue({"action_type": "disable", "action_target": str(t.id)})
+        a._action_target_object = t
+        layout = [(a, anchor), (t, anchor)]
+        with ch._lock:
+            p = ch._mint_pass_locked(
+                layout if action_first else layout[::-1], anchor, 0
+            )
+        # What an owner of a cue with two decides, at its place among the steps.
+        order = [(anchor, layout.index((a, anchor)) if action_first else 1, "act")]
+        order.append((anchor + pre_ms - W, 1 if action_first else 0, "decide"))
+        plays = None
+        for _, _, what in sorted(order):
+            if what == "act":
+                AH._toggle("disable", a, t, _FakeMtc(anchor), anchor)
+            else:
+                plays = chain_pass.common_enabled(
+                    t, max(anchor + pre_ms - W, anchor), p.root_seq
+                )
+        t._playing = t._revealed = here and plays
+        return plays, _run(ch, _fade(t))
+
+    @pytest.mark.parametrize("action_first", (True, False))
+    @pytest.mark.parametrize("pre_ms", (0, 300, 499, 500, 501, 2000))
+    def test_the_fade_reads_what_the_target_did(self, here, pre_ms, action_first):
+        plays, out = self._go(here, pre_ms, action_first)
+        assert plays is (pre_ms < W or (pre_ms == W and not action_first))
+        assert out.handover == (LENGTH if plays else 0)
+        assert out.sent == int(here and plays)
+
+
 class TestATargetOnStageIsAlwaysFaded:
     def _child(self):
         """A child of a CueList is in no layout: it has no pass."""
@@ -358,6 +401,17 @@ class TestATargetOnStageIsAlwaysFaded:
         t = self._child()
         t._revealed, t._superseded_playing = False, True
         assert _run(_new_ch(), _fade(t)).sent == 1
+
+    @pytest.mark.parametrize("mark", ("_follow_committed", "_visible_at_gen"))
+    @pytest.mark.parametrize("starts, sent", ((START, 1), (START + 40, 0)))
+    def test_a_target_whose_player_starts_by_itself(self, mark, starts, sent):
+        """Code review, finding 2: its start is committed and has come; its
+        thread marks it revealed at its next poll."""
+        t = self._child()
+        t._revealed = False
+        setattr(t, mark, True if mark == "_follow_committed" else 1)
+        t._start_mtc = CTimecode(framerate=25, start_seconds=starts / 1000)
+        assert _run(_new_ch(), _fade(t)).sent == sent
 
     def test_not_one_that_was_stopped(self):
         t = self._child()

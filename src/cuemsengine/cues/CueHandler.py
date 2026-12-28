@@ -3677,14 +3677,28 @@ class CueHandler:
         if target is None:
             return True, True
         on = chain_pass.target_on(target, start_ms, root, self._last_stop_chain_epoch)
-        return on, on or bool(
-            getattr(target, "_playing", False)
-            and not getattr(target, "_stop_requested", False)
-            and (
-                getattr(target, "_revealed", False)
-                or getattr(target, "_superseded_playing", False)
-            )
+        return on, on or self._on_stage_locked(target, start_ms)
+
+    @staticmethod
+    def _on_stage_locked(cue: Cue, instant_ms: float) -> bool:
+        """Whether ``cue`` has output on this node at ``instant_ms``: revealed
+        (or taken by a newer pass while it plays), or its start was committed
+        to its player and has come (the player starts by itself, its thread
+        marks it revealed at its next poll). Call with self._lock held."""
+        if not getattr(cue, "_playing", False) or getattr(
+            cue, "_stop_requested", False
+        ):
+            return False
+        if getattr(cue, "_revealed", False) or getattr(
+            cue, "_superseded_playing", False
+        ):
+            return True
+        committed = (
+            getattr(cue, "_follow_committed", False) is True
+            or getattr(cue, "_visible_at_gen", None) is not None
         )
+        start = getattr(getattr(cue, "_start_mtc", None), "milliseconds_exact", None)
+        return committed and start is not None and start <= instant_ms
 
     def fade_target_on(self, fade: Cue, start_ms: float | None, mtc) -> bool:
         """Whether this node does a fade that starts at ``start_ms`` (None:

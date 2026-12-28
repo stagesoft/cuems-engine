@@ -254,6 +254,19 @@ class Pass:
                 return k
         return None
 
+    def place_of(self, cue):
+        """(anchor, entry, position) of ``cue``: what orders two steps due at
+        one instant (CueHandler._add_steps), or None."""
+        position = self.position_of(cue)
+        if position is None:
+            return None
+        entry = self.entry
+        return (
+            self.anchor_ms if self.anchor_ms is not None else 0.0,
+            str(getattr(entry, "id", entry)),
+            position,
+        )
+
     def __repr__(self):
         entry = self.entry
         return (
@@ -379,7 +392,7 @@ def _count(value, recs, instant, root):
 # ---- since when a cue is off (1amfwm7qc40): what target_on() reads ----------
 
 #: off since before any instant: the script's flag, or the flag a STOP left
-_OFF_ALWAYS = (0, float("-inf"), False)
+_OFF_ALWAYS = (0, float("-inf"), False, None)
 #: id(cue) -> (cue, the folded record since which it is off); a STOP empties it
 _SWITCHED_OFF: dict = {}
 
@@ -436,8 +449,14 @@ def target_on(cue, instant, root, last_stop=0) -> bool:
     start = arrival + _ms(cue.prewait)
     # An owner decides up to W before the start: read there, a target that
     # plays is never called off.
-    decided = max(start - W_MS, p.anchor_ms if p.anchor_ms is not None else arrival)
-    return start <= instant and not _counts(off[1], off[0], decided, p.root_seq)
+    due = start - W_MS
+    decided = max(due, p.anchor_ms if p.anchor_ms is not None else arrival)
+    if start > instant or _counts(off[1], off[0], decided, p.root_seq):
+        return False
+    # A disable action at the very instant the owners decide: the steps of a
+    # node take the one whose place comes first (StepOrder).
+    place = off[3] if len(off) > 3 else None
+    return not (off[1] == due and place is not None and place < p.place_of(cue))
 
 
 def ui_toggle(cue, value, sent_ms, now_ms, seq) -> bool:
@@ -477,10 +496,11 @@ def _append(cue, value, since, seq) -> None:
         _WITH_RECORDS[id(cue)] = cue
 
 
-def action_toggle(cue, value, instant_ms, root_seq=0) -> bool:
+def action_toggle(cue, value, instant_ms, root_seq=0, place=None) -> bool:
     """An ``enable`` / ``disable`` ActionCue writes the flag at its start, on
     every node: after the UI toggles that count at that instant and before
-    the others, which stay pending and keep the last word (S72). Returns the
+    the others, which stay pending and keep the last word (S72). ``place``:
+    the action's place in its pass (Pass.place_of), for target_on. Returns the
     flag the cue has afterwards (``cue.enabled``)."""
     value = bool(value)
     with _FLAG_LOCK:
@@ -488,7 +508,7 @@ def action_toggle(cue, value, instant_ms, root_seq=0) -> bool:
         later = [r for r in recs if not _counts(r[1], r[0], instant_ms, root_seq)]
         _check_late(cue, instant_ms, root_seq, later=later)
         off = _off_since(cue, instant_ms, root_seq)
-        _keep_off(cue, _off_after(off, (float("inf"), instant_ms, value)))
+        _keep_off(cue, _off_after(off, (float("inf"), instant_ms, value, place)))
         cue._toggle_base = value
         recs[:] = later
         live = later[-1][2] if later else value
