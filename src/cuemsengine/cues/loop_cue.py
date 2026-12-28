@@ -115,17 +115,19 @@ def loop_audioCue(cue: AudioCue, mtc: MtcListener, on_last_loop=None):
         f"Running audio cue loop {cue.id}, cue.loop={cue.loop}"
         f"(type={type(cue.loop).__name__})"
     )
-    go_gen = getattr(cue, "_go_generation", 0)
     period = loop_mode.period_of(cue)
-    # The pass this thread runs (go_threaded's context): its own generation.
-    # go_gen above is read at loop entry, after the reveal; a GO landing in
-    # between (H3) makes it the NEW pass's, so the end-of-pass /mtcfollow 0
-    # compares against the pass's own (869feynrj, review fix 6).
+    # The generation of the pass this thread runs (go_threaded's context), not
+    # the cue's as read here, after the reveal: a GO landing in between (H3)
+    # makes that the NEW pass's (869feynrj, review fix 6; 1amfwm7pwmh).
     ctx = current_pass()
-    pass_gen = ctx.gen if ctx is not None and ctx.owner is cue else go_gen
+    pass_gen = (
+        ctx.gen
+        if ctx is not None and ctx.owner is cue
+        else getattr(cue, "_go_generation", 0)
+    )
 
     def stale() -> bool:
-        return getattr(cue, "_go_generation", 0) != go_gen
+        return getattr(cue, "_go_generation", 0) != pass_gen
 
     try:
         loop_counter = 0

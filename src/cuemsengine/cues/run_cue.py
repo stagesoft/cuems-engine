@@ -64,7 +64,9 @@ def _setup_section(cue=None):
 # The pass this thread runs (869feynrj): the cue that owns it (a CueList's
 # child plays inside its parent's pass), its go generation, and the reveal's
 # decisions taken under CueHandler._lock (follow committed or not; for a
-# FadeCue, whether this node does the fade). Installed
+# FadeCue, whether this node does the fade), and the STOP/load epoch it was
+# started in (arm_epoch: whatever the thread does belongs to that run,
+# CueHandler.run_over_locked). Installed
 # by CueHandler.go_threaded for the whole pass, so a reader on the same thread
 # (reveal_audioCue, loop_audioCue) compares against THIS pass and not against
 # the cue's attributes, which a newer pass may already have reset.
@@ -72,11 +74,15 @@ _PASS = threading.local()
 
 
 @contextmanager
-def installed_pass(go_gen: int, owner=None):
+def installed_pass(go_gen: int, owner=None, arm_epoch: int | None = None):
     """Install the pass context for this thread (see _PASS)."""
     previous = getattr(_PASS, "ctx", None)
     ctx = SimpleNamespace(
-        gen=go_gen, owner=owner, follow_committed=None, fade_here=None
+        gen=go_gen,
+        owner=owner,
+        arm_epoch=arm_epoch,
+        follow_committed=None,
+        fade_here=None,
     )
     _PASS.ctx = ctx
     try:

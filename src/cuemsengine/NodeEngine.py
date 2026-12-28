@@ -1506,6 +1506,7 @@ class NodeEngine(BaseEngine):
         # Stop any running cue threads from the previous project first,
         # so they can't interfere with cleanup (same logic as stop_playback).
         CUE_HANDLER.stop_all_cues()
+        self._gradient_cancel_all(f"project {reason}, cues ended")
 
         # DMX: stop following MTC, blackout all universes.
         self._dmx_reset()
@@ -3015,6 +3016,8 @@ class NodeEngine(BaseEngine):
         # Must happen BEFORE blackout/reset so loop_cue threads don't
         # re-push DMX frames or send /visible after cleanup.
         CUE_HANDLER.stop_all_cues()
+        # Again: a fade may have left between the two (1amfwm7pwmh).
+        self._gradient_cancel_all("stop, cues ended")
         # 50 ms: loop_cue polls every 20 ms. 869feynrj D10: stop_all_cues sent
         # /cancelstart to every selfgate player that may follow, and the first
         # disconnect below must not cut its fade: wait max(50 ms, transit +

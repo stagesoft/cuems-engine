@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from time import monotonic
 
+from cuemsutils.cues import AudioCue
 from cuemsutils.log import Logger
 from cuemsutils.tools.CTimecode import CTimecode
 from cuemsutils.tools.media_sidecars import Period
@@ -90,6 +91,30 @@ def start_message(cue, start_ms: float) -> tuple:
 def tc_at(framerate, ms: float) -> CTimecode:
     """An absolute MTC instant, rounded once from its ms value (G20)."""
     return CTimecode(framerate=framerate, start_seconds=ms / 1000)
+
+
+def end_after(cue, framerate, start_ms: float, passes: int, video_caps) -> CTimecode:
+    """The end of ``passes`` passes of an AudioCue or a VideoCue that starts at
+    ``start_ms``, equal to the ms to the one its setup and its loop give it on
+    a node where it plays (run_audioCue, _run_videoCue_held, loop_audioCue,
+    loop_videoCue): for a cue whose arm failed here (1amfwm7pwmh)."""
+    start = tc_at(framerate, start_ms)
+    period = period_of(cue)
+    if isinstance(cue, AudioCue):
+        pass_ms = period.ms if period is not None else None
+    elif cue.loop == 1:
+        pass_ms = None  # a single pass lasts the stored media duration
+    elif video_wrap_eligible(cue, video_caps):
+        pass_ms = period.ms
+    else:
+        pass_ms = video_legacy_pass_ms(cue)
+    if pass_ms is not None:
+        return tc_at(framerate, start.milliseconds_exact + passes * pass_ms)
+    length = CTimecode(cue.media.duration).return_in_other_framerate(framerate)
+    end = start
+    for _ in range(passes):
+        end = CTimecode(framerate=framerate, frames=end.frames) + length
+    return end
 
 
 def loop_args(cue, period: Period) -> list:

@@ -219,6 +219,8 @@ class TestStopPlaybackCancelAll:
         assert call_order.index("cancel_all") < call_order.index(
             "stop_all_cues"
         ), "send_cancel_all must fire before stop_all_cues"
+        # And once more: a fade may leave between the two (1amfwm7pwmh).
+        assert call_order == ["cancel_all", "stop_all_cues", "cancel_all"]
 
     def test_cancel_all_none_guard_on_stop_logs_debug(self, caplog):
         """
