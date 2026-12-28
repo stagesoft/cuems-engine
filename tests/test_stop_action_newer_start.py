@@ -41,6 +41,7 @@ KINDS = {
     "video": lambda **kw: _cue("T", VideoCue, **kw),
     "DMX": lambda **kw: _dmx("T", **kw),
     "list": lambda **kw: _cue("T", CueList, **kw),
+    "list of videos": lambda **kw: _cue("T", CueList, **kw),
 }
 
 
@@ -62,6 +63,9 @@ class _Client:
     def hidden(self):
         return ("/videocomposer/layer/layer/visible", 0) in self.sent
 
+    def hides(self, name):
+        return (f"/videocomposer/layer/{name}/visible", 0) in self.sent
+
 
 class _Stopped(_Stage):
     """T on this node, N behind it in its chain, and a `stop` action on T."""
@@ -72,7 +76,12 @@ class _Stopped(_Stage):
         inside = []
         if kind == "list":
             inside = t.contents = [_cue("child", pre=0)]
+        elif kind == "list of videos":
+            inside = t.contents = [_cue(c, VideoCue, pre=0) for c in ("child", "B")]
+        self.inside = inside
         t._osc = self.client = _Client()
+        for c in inside:
+            c._osc, c._layer_ids = self.client, [c.name]
         k = self.k = _action(action, t, pre=0)
         super().__init__(k, t, n, *inside)
         self.playing = playing
@@ -83,6 +92,11 @@ class _Stopped(_Stage):
         assert self.ch.go(self.t, self.mtc, self.mtc.now) is not None
         self.ch.go(self.n, self.mtc, self.mtc.now, pass_=self.t._pass)
         self.t._revealed = on_stage
+        if self.inside and on_stage:
+            # The list's own setup and reveal: its child is on stage with it.
+            self.ch._mark_cuelist_child(self.t, self.t._go_generation)
+            if self.t._marked_child is not None:
+                self.t._marked_child._revealed = True
 
     def start_again(self, on_stage=True):
         self.start(on_stage)
@@ -225,6 +239,53 @@ def test_a_run_that_will_be_silent_does_not_keep_the_old_picture():
 
     stage.act(when=disabled_and_started)
     assert stage.t._thread_silent and stage.client.hidden
+
+
+def _list_stopped_and_started(before=lambda stage: None, pre=0, on_stage=False):
+    """A list with its first video on stage is stopped and started again."""
+    stage = _Stopped("list of videos", pre=pre)
+
+    def again():
+        before(stage)
+        stage.start_again(on_stage)
+
+    stage.act(when=again)
+    assert "T unloaded" not in stage.wrong()
+    return stage.client
+
+
+def test_a_lists_old_picture_does_not_wait_for_a_later_start():
+    """A list has no picture: the one of the stopped run is its child's."""
+    client = _list_stopped_and_started(pre=5000)
+    assert client.hides("child") and not client.hides("B")
+
+
+@pytest.mark.parametrize("on_stage", (True, False), ids=("on stage", "due now"))
+def test_no_black_flash_when_a_list_starts_at_once(on_stage):
+    client = _list_stopped_and_started(on_stage=on_stage)
+    assert not client.hides("child") and not client.hides("B")
+
+
+@pytest.mark.parametrize("on_stage", (True, False), ids=("on stage", "due now"))
+@pytest.mark.parametrize("off", ("the list", "its child"))
+def test_a_lists_old_picture_goes_if_the_new_run_does_not_show_it(off, on_stage):
+    """Disabled while on stage, which does not stop it: the new run shows
+    nothing, or the next child, B."""
+
+    def disabled(stage):
+        (stage.t if off == "the list" else stage.inside[0]).enabled = False
+
+    client = _list_stopped_and_started(disabled, on_stage=on_stage)
+    assert client.hides("child") and not client.hides("B")
+
+
+def test_a_child_started_on_its_own_keeps_its_picture():
+    """The child has a GO of its own since the stop: it is not the list's."""
+
+    def its_own_go(stage):
+        assert stage.ch.go(stage.inside[0], stage.mtc, stage.mtc.now) is not None
+
+    assert not _list_stopped_and_started(its_own_go, pre=5000).hides("child")
 
 
 # ---------------------------------------------------------------------------

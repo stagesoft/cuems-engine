@@ -32,6 +32,7 @@ from .loop_mode import wrap_active
 from .run_cue import (
     blank_cue,
     current_pass,
+    first_enabled_child,
     installed_guard,
     installed_pass,
     picked_child,
@@ -1599,14 +1600,38 @@ class CueHandler:
         of the run that was stopped is hidden until then; one on stage or
         committed is left alone, so a restart at once shows no black. A silent
         run (the cue disabled since it went on stage) brings no picture of its
-        own: the old one is hidden whatever its start."""
+        own: the old one is hidden whatever its start. A CueList's picture is
+        the child's it had on stage, unless that child has a GO of its own
+        since."""
         with self._lock:
             if self.run_over_locked() or not self._started_since(cue, mark):
                 return
+            shown = cue
+            if isinstance(cue, CueList):
+                shown = mark.child
+                if shown is None or getattr(shown, "_go_generation", 0) != getattr(
+                    shown, "_cuelist_child_gen", None
+                ):
+                    return
             decided = self._decided_locked(cue, self._now_ms(mtc)) is not None
-            if decided and not getattr(cue, "_thread_silent", False):
+            if decided and self._shows_again_locked(cue, shown):
                 return
-            blank_cue(cue, mtc)
+            blank_cue(shown, mtc)
+
+    @staticmethod
+    def _shows_again_locked(cue: Cue, shown: Cue) -> bool:
+        """Whether the run ``cue`` has now brings the picture of ``shown``:
+        the cue itself, or the child a CueList had on stage. A list whose
+        setup is still to come picks its child from the flags, as they are.
+        Call with self._lock held."""
+        if shown is cue:
+            return not getattr(cue, "_thread_silent", False)
+        if getattr(shown, "_cuelist_pass", None) == (
+            id(cue),
+            getattr(cue, "_go_generation", 0),
+        ):
+            return True
+        return chain_pass.cue_enabled(cue) and first_enabled_child(cue) is shown
 
     # Disarm reasons after which a member of the restore set is armed again
     # in the background (1amfwm7mn29, D2): the two that disarm while the

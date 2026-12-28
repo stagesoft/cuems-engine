@@ -506,6 +506,7 @@ class _StopMark(NamedTuple):
 
     generation: int
     run: Any  # the target's chain_pass.Pass, None if it never ran
+    child: Cue | None = None  # a CueList's child it had on stage
 
 
 def _cancel_chain_behind(
@@ -550,6 +551,9 @@ def _flag_stop(
         if action != "fade_out" and getattr(target, "_stop_requested", False):
             return False
         revealed = getattr(target, "_revealed", False)
+        child = getattr(target, "_marked_child", None)
+        if getattr(child, "_revealed", False) is not True:
+            child = None
         target._stop_requested = True
         if action != "pause":
             # Deliberately no generation bump for a pause: the postwait tail
@@ -559,7 +563,9 @@ def _flag_stop(
         if callable(cancel) and (action != "fade_out" or not revealed):
             cancel(target, "stop_of_playing" if revealed else "cancel")
         return _StopMark(
-            getattr(target, "_go_generation", 0), getattr(target, "_pass", None)
+            getattr(target, "_go_generation", 0),
+            getattr(target, "_pass", None),
+            child,
         )
 
 
