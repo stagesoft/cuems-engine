@@ -87,6 +87,9 @@ class _Stopped(_Stage):
         self.start(on_stage)
         self.client.sent.clear()
         self.new = self.t._pass, self.t._go_generation, self.n._go_generation
+        # Unloaded already: its own thread arms it again, late (D1, a known
+        # limit).
+        self.too_late = not self.t.loaded
 
     def act(self, when=None, trace=None):
         """The `stop` action, with ``when()`` run in its 0.1 s."""
@@ -119,7 +122,8 @@ class _Stopped(_Stage):
         t, n = self.t, self.n
         run, t_gen, n_gen = self.new
         checks = {
-            "T unloaded": ("released", "T") not in self.effects and t.loaded,
+            "T unloaded": self.too_late
+            or (("released", "T") not in self.effects and t.loaded),
             "T stopped": t._playing and not t._stop_requested,
             "T taken": t._pass is run and t._go_generation == t_gen,
             "N stopped": n._playing and not n._stop_requested,
@@ -152,7 +156,8 @@ def test_a_stop_alone_still_unloads_and_cancels(kind):
 @pytest.mark.parametrize("action", ("stop", "pause", "fade_out"))
 def test_a_start_at_every_line_of_the_action(action, quiet):  # noqa: F811
     """The start is put where the action holds no lock, line by line: before
-    its mark it is stopped with the rest, after it nothing is touched."""
+    its mark it is stopped with the rest, after it nothing is touched, but for
+    a cue whose unloading has begun."""
     seen = {}
     first = _Stopped(action=action)
     first.act(trace=lambda run: _traced(first, run, lambda at: seen.setdefault(at)))

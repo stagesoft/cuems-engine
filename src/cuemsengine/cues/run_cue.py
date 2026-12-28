@@ -1086,7 +1086,8 @@ def reveal_cueList(cue: CueList, mtc, frozen_mtc_ms: float = None):
 def blank_cue(cue: Cue, mtc: MtcListener):
     """Hide a cue's output at its body end, WITHOUT disarming it.
 
-    Used by the pause/go_at_end postwait tail: loop_videoCue leaves /loop 1 on,
+    Used by a stop action whose target starts again later (1amfwm7qc43) and by
+    the pause/go_at_end postwait tail: loop_videoCue leaves /loop 1 on,
     so an undisarmed video keeps visibly wrap-looping after the body ends —
     blank_cue hides it while the cue stays in _armed_cues (STOP-reachable
     through the whole tail; disarming here instead would make the tail
@@ -1110,7 +1111,4 @@ def blank_videoCue(cue: VideoCue, mtc):
             Logger.warning(
                 f"blank_videoCue: /visible 0 failed for layer {layer_id}: {e}"
             )
-    Logger.info(
-        f"Video cue {cue.id} blanked for postwait tail:"
-        f" {len(layer_ids)} layer(s) hidden"
-    )
+    Logger.info(f"Video cue {cue.id} blanked:" f" {len(layer_ids)} layer(s) hidden")

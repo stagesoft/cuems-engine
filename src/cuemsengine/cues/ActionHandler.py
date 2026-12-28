@@ -14,7 +14,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from threading import Thread
-from typing import Any, Callable, Literal, Protocol
+from typing import Any, Callable, Literal, NamedTuple, Protocol
 
 from cuemsutils.cues import ActionCue
 from cuemsutils.cues.Cue import Cue
@@ -64,6 +64,8 @@ class CueOrchestrator(Protocol):
     def arm(self, cue: Cue, init: bool = False) -> bool: ...
 
     def disarm(self, cue: Cue) -> bool: ...
+
+    def hide_if_started_later(self, cue: Cue, mark: Any, mtc: MtcListener) -> None: ...
 
     def go_from(
         self,
@@ -496,19 +498,30 @@ def _handle_play(
     return ActionHandler._action_result("applied", "play", target_id)
 
 
+class _StopMark(NamedTuple):
+    """What a stop / pause / fade_out action left on its target, read in the
+    hold that set the flags (1amfwm7qc43): the run it found. What the action
+    does afterwards it does to that run only; a start of the target that came
+    in between owns the target and the cues behind it."""
+
+    generation: int
+    run: Any  # the target's chain_pass.Pass, None if it never ran
+
+
 def _cancel_chain_behind(
-    ch: CueOrchestrator, target: Cue, action: str, until: Any = None
+    ch: CueOrchestrator, target: Cue, action: str, mark: _StopMark, until: Any = None
 ) -> None:
     """Take the target's scheduled Auto-continue descendants down with it.
 
     Auto continue dispatches the whole chain at the trigger, so the cues after
     the target are already parked on their own anchors by the time an action
     stops it. They must not fire — a chained cue only exists because its
-    predecessor ran. Cues that are already playing are left alone.
+    predecessor ran. Cues that are already playing are left alone, and all of
+    them if the target was started again since ``mark``.
     """
     try:
         # D9 (1amfwm7jnqf): up to the stop action itself.
-        ch.cancel_pending_descendants(target, until=until)
+        ch.cancel_pending_descendants(target, until=until, mark=mark)
     except Exception as exc:
         # The stop itself already applied; losing the sweep must not turn a
         # successful stop into a failed action.
@@ -517,7 +530,9 @@ def _cancel_chain_behind(
         )
 
 
-def _flag_stop(ch: CueOrchestrator, target: Cue, action: str) -> bool | None:
+def _flag_stop(
+    ch: CueOrchestrator, target: Cue, action: str
+) -> _StopMark | bool | None:
     """Set a stop / pause / fade_out action's flags on its target (869feynrj
     S0-8): under the cue handler's lock, with the ``/cancelstart`` its player
     needs in the same section (§4.3); the lock is released before the caller
@@ -526,9 +541,9 @@ def _flag_stop(ch: CueOrchestrator, target: Cue, action: str) -> bool | None:
     stop / pause of a target on stage (D12): ``stop_of_playing``, the player
     fades and the disarm's disconnect waits for it. A pending start:
     ``cancel``. fade_out never disarms and leaves a playing target sounding
-    (today's behaviour), so only a pending start is cancelled. Returns False,
-    changing nothing, when stop / pause find the target already stopped, and
-    None when the action's own run is over."""
+    (today's behaviour), so only a pending start is cancelled. Returns the mark
+    it left; False, changing nothing, when stop / pause find the target already
+    stopped; None when the action's own run is over."""
     with _live_run(ch) as alive:
         if not alive:
             return None
@@ -543,7 +558,9 @@ def _flag_stop(ch: CueOrchestrator, target: Cue, action: str) -> bool | None:
         cancel = getattr(ch, "cancel_start_locked", None)
         if callable(cancel) and (action != "fade_out" or not revealed):
             cancel(target, "stop_of_playing" if revealed else "cancel")
-    return True
+        return _StopMark(
+            getattr(target, "_go_generation", 0), getattr(target, "_pass", None)
+        )
 
 
 def _handle_pause(
@@ -563,7 +580,7 @@ def _handle_pause(
         )
     # The target's chain: those cues were dispatched only because this one
     # was going to run.
-    _cancel_chain_behind(ch, target, "pause", until=_action_cue)
+    _cancel_chain_behind(ch, target, "pause", flagged, until=_action_cue)
     # Design §5: a stop decides here; what waits for it may go (stops due
     # together still fall together, before the sleep and the disarm).
     chain_pass.release_step()
@@ -585,7 +602,7 @@ def _handle_stop(
         return ActionHandler._action_result(
             "applied_no_change", "stop", target_id, "Already stopped"
         )
-    _cancel_chain_behind(ch, target, "stop", until=_action_cue)
+    _cancel_chain_behind(ch, target, "stop", flagged, until=_action_cue)
     # Design §5: a stop decides here; what waits for it may go (stops due
     # together still fall together, before the sleep and the disarm).
     chain_pass.release_step()
@@ -593,7 +610,9 @@ def _handle_stop(
     # covers a selfgate player's fade (D12), which the disconnect waits for.
     time.sleep(0.1)
     try:
-        ch.disarm(target, reason="stop_action")
+        if not ch.disarm(target, reason="stop_action", mark=flagged):
+            # A play at the same instant has it (1amfwm7qc43).
+            ch.hide_if_started_later(target, flagged, mtc)
     except Exception as exc:
         return ActionHandler._action_result("failed", "stop", target_id, str(exc))
     return ActionHandler._action_result("applied", "stop", target_id)
@@ -714,9 +733,10 @@ def _handle_fade_out(
     # are not cleaned up. Fix when implementing real fade behavior.
     Logger.info("fade_out treated as stop (fade envelope not yet implemented)")
     target_id = target.id
-    if _flag_stop(ch, target, "fade_out") is None:
+    flagged = _flag_stop(ch, target, "fade_out")
+    if flagged is None:
         return _run_is_over("fade_out", target_id)
-    _cancel_chain_behind(ch, target, "fade_out", until=_action_cue)
+    _cancel_chain_behind(ch, target, "fade_out", flagged, until=_action_cue)
     # Design §5: a stop decides here; what waits for it may go (stops due
     # together still fall together, before the sleep and the disarm).
     chain_pass.release_step()

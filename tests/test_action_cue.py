@@ -218,7 +218,10 @@ class TestStopAction:
         assert result["action_type"] == "stop"
         assert target._stop_requested is True
         assert target._go_generation == 2
-        mock_disarm.assert_called_once_with(target, reason="stop_action")
+        mock_disarm.assert_called_once()
+        assert mock_disarm.call_args.args == (target,)
+        assert mock_disarm.call_args.kwargs["reason"] == "stop_action"
+        assert mock_disarm.call_args.kwargs["mark"].generation == 2
 
     def test_stop_disarm_raises_returns_failed(self, handler, mtc):
         target = _make_target(_stop_requested=False)
