@@ -1597,13 +1597,14 @@ class CueHandler:
         """A stop action did not unload ``cue`` because it was started again
         (1amfwm7qc43). If that start is still to come (a prewait), the picture
         of the run that was stopped is hidden until then; one on stage or
-        committed is left alone, so a restart at once shows no black."""
+        committed is left alone, so a restart at once shows no black. A silent
+        run (the cue disabled since it went on stage) brings no picture of its
+        own: the old one is hidden whatever its start."""
         with self._lock:
-            if (
-                self.run_over_locked()
-                or not self._started_since(cue, mark)
-                or self._decided_locked(cue, self._now_ms(mtc)) is not None
-            ):
+            if self.run_over_locked() or not self._started_since(cue, mark):
+                return
+            decided = self._decided_locked(cue, self._now_ms(mtc)) is not None
+            if decided and not getattr(cue, "_thread_silent", False):
                 return
             blank_cue(cue, mtc)
 

@@ -69,11 +69,12 @@ class _Stopped(_Stage):
     def __init__(self, kind="audio", playing=True, pre=0, action="stop"):
         n = self.n = _cue("N", pre=400)
         t = self.t = KINDS[kind](pre=pre, post_go="go", target=n)
+        inside = []
         if kind == "list":
-            t.contents = []
+            inside = t.contents = [_cue("child", pre=0)]
         t._osc = self.client = _Client()
         k = self.k = _action(action, t, pre=0)
-        super().__init__(k, t, n)
+        super().__init__(k, t, n, *inside)
         self.playing = playing
         self.new = None
 
@@ -124,6 +125,7 @@ class _Stopped(_Stage):
         checks = {
             "T unloaded": self.too_late
             or (("released", "T") not in self.effects and t.loaded),
+            "its child unloaded": ("released", "child") not in self.effects,
             "T stopped": t._playing and not t._stop_requested,
             "T taken": t._pass is run and t._go_generation == t_gen,
             "N stopped": n._playing and not n._stop_requested,
@@ -210,6 +212,19 @@ def test_no_black_flash_when_it_starts_at_once(on_stage):
     stage = _Stopped("video")
     stage.act(when=lambda: stage.start_again(on_stage))
     assert stage.wrong() == [] and not stage.client.hidden
+
+
+def test_a_run_that_will_be_silent_does_not_keep_the_old_picture():
+    """T is disabled while it plays, which does not stop it; then it is stopped
+    and started again: its new run shows nothing, so nothing may stay."""
+    stage = _Stopped("video")
+
+    def disabled_and_started():
+        stage.t.enabled = False
+        stage.start_again(on_stage=False)
+
+    stage.act(when=disabled_and_started)
+    assert stage.t._thread_silent and stage.client.hidden
 
 
 # ---------------------------------------------------------------------------
