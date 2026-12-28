@@ -2084,7 +2084,9 @@ class NodeEngine(BaseEngine):
         if action_type == "stop_project" and status == "applied":
             # The authored end of the show (869fhjdq5): tell the controller,
             # which runs its own STOP path. Nothing is stopped locally.
-            self._notify_stop_project(outcome.get("origin_cue_id"))
+            self._notify_stop_project(
+                outcome.get("origin_cue_id"), outcome.get("_run_seq")
+            )
             return
         if action_type in ("enable", "disable") and status == "applied":
             # 1amfwm7k6dv (F4): the handler made the report in the hold that
@@ -2229,10 +2231,12 @@ class NodeEngine(BaseEngine):
         except Exception as e:
             Logger.warning(f"Could not notify cue_enabled: {e}")
 
-    def _notify_stop_project(self, cue_id):
+    def _notify_stop_project(self, cue_id, run_seq):
         """A stop_project ActionCue was revealed on this node (869fhjdq5).
 
-        Send the controller a STATUS op carrying the cue and the current run;
+        Send the controller a STATUS op carrying the cue and ``run_seq``, the
+        run it was revealed in (read with the action, not here: a STOP and a
+        new GO may have come since);
         the controller validates it like a follow message (adopted sender,
         cue in project, running, current run_seq) and runs stop_script, which
         is the operator STOP. Every node reveals every ActionCue, so the
@@ -2261,7 +2265,11 @@ class NodeEngine(BaseEngine):
                 "this node, not sending"
             )
             return
-        run_seq = relay.run_seq
+        if run_seq is not None and run_seq != relay.run_seq:
+            Logger.info(
+                f"stop_project cue {cue_id}: its run ({run_seq}) is over, not sending"
+            )
+            return
         if run_seq is None:
             Logger.info(
                 f"stop_project cue {cue_id}: no run in progress (no GO since the "

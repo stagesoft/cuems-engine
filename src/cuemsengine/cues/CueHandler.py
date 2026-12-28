@@ -352,10 +352,13 @@ class CueHandler:
     _follow = None
 
     def arm_epoch(self) -> int:
-        """The current STOP/load epoch. Whoever requests an arm on one thread
-        and performs it on another captures this at request time and passes
-        it along (arm(epoch=), _ArmWalk.epoch, _arm_ahead(arm_epoch=))."""
-        return self._disarm_epoch
+        """The STOP/load epoch that what is asked for on this thread belongs
+        to: its pass's on a cue's thread, the current one elsewhere. Whoever
+        requests an arm on one thread and performs it on another captures this
+        at request time and passes it along (arm(epoch=), _ArmWalk.epoch,
+        _arm_ahead(arm_epoch=))."""
+        epoch = getattr(current_pass(), "arm_epoch", None)
+        return self._disarm_epoch if epoch is None else epoch
 
     def run_over_locked(self, cue: Cue | None = None) -> bool:
         """Whether this thread runs a pass that a STOP or a load has ended
@@ -363,11 +366,12 @@ class CueHandler:
         newer GO has taken it.
 
         THE RULE for whatever a cue's thread does outside its own player (the
-        next cue, an action, a flag, a disarm, "finished", an announcement):
-        it asks here and acts in the same hold of self._lock, so a STOP comes
-        wholly before it (nothing happens) or wholly after it. What it sends
-        to its own player is not under the rule: a STOP waits 50 ms and then
-        resets every player.
+        next cue, an action, a flag, a disarm, "finished", an announcement)
+        and for what it writes on its cue (still_own): it asks here and acts
+        in the same hold of self._lock, so a STOP comes wholly before it
+        (nothing happens) or wholly after it. What it sends to its own player
+        is not under the rule: a STOP waits 50 ms and then resets every
+        player.
 
         Call with self._lock held. False on a thread that runs no pass."""
         ctx = current_pass()
@@ -382,11 +386,18 @@ class CueHandler:
             and getattr(cue, "_go_generation", 0) != ctx.gen
         )
 
-    def _epoch_here(self) -> int:
-        """The STOP/load epoch a dispatch or an arm made on this thread
-        belongs to: its pass's on a cue's thread, the current one elsewhere."""
-        epoch = getattr(current_pass(), "arm_epoch", None)
-        return self._disarm_epoch if epoch is None else epoch
+    @contextmanager
+    def still_own(self, cue: Cue):
+        """The rule for what a thread writes on its own cue (its times, its
+        marks): the lock held, and whether the cue is still this thread's.
+        False: write nothing, a newer run may have written its own."""
+        with self._lock:
+            yield not self.run_over_locked(cue)
+
+    def _set_end(self, cue: Cue, end) -> None:
+        with self.still_own(cue) as own:
+            if own:
+                cue._end_mtc = end
 
     @staticmethod
     def _effective_duration_ms(cue: Cue) -> float:
@@ -922,7 +933,9 @@ class CueHandler:
                 if several and decided is None and not chain_pass.cue_enabled(cue):
                     # Several owners, off on this node: set up only if every
                     # owner decides it on.
-                    cue._setup_skipped = True
+                    with self.still_own(cue) as own:
+                        if own:
+                            cue._setup_skipped = True
                     continue
                 if isinstance(cue, DmxCue) and not self._common(
                     cue, self._scene_instant(cue, start_ms)
@@ -930,7 +943,9 @@ class CueHandler:
                     # D25: a DMX cue off as every node sees it when its scene
                     # is due sends none; enabled by its start, it sends it
                     # late, at the start.
-                    cue._scene_withheld = True
+                    with self.still_own(cue) as own:
+                        if own:
+                            cue._scene_withheld = True
                     Logger.info(f"{cue.id}: DMX scene not sent, the cue is disabled")
                     self._step_done(cue, "setup", pass_)
                     continue
@@ -955,7 +970,7 @@ class CueHandler:
                         f"run_cue failed for {cue.__class__.__name__} "
                         f"{cue.id}: {e}. The cue will not play."
                     )
-                    self._end_illumination(cue)
+                    self._report_finished(cue)
                     return "failed", None
                 if guard.refused:
                     return "stopped", None
@@ -964,7 +979,9 @@ class CueHandler:
                     # an absolute mtc_time and the player self-schedules it.
                     # From here it is committed and the stop walk must not
                     # treat it as still cancellable.
-                    with self._lock:
+                    with self.still_own(cue) as own:
+                        if not own:
+                            return "stopped", None
                         cue._revealed = True
                         cue._revealed_at = monotonic()
                         if sent:
@@ -1163,8 +1180,9 @@ class CueHandler:
         failed or was abandoned) it arms the cue itself instead of giving up.
 
         PUBLISH OR ABANDON. An arm belongs to the STOP/load epoch in which it
-        was REQUESTED: `epoch` if given, else the walk's, else _disarm_epoch
-        as read here at entry. It is never re-read. If it has moved:
+        was REQUESTED: `epoch` if given, else the walk's, else arm_epoch()
+        as read here at entry (on a cue's thread, its run's). It is never
+        re-read. If it has moved:
         - before the cue is claimed (entry, or waking from a wait): return
           False and arm nothing -- even if the cue is loaded by now, because
           then the NEW epoch loaded it and a stale caller must not adopt it;
@@ -1183,7 +1201,7 @@ class CueHandler:
             epoch = (
                 walk.epoch
                 if walk is not None and walk.epoch is not None
-                else self._disarm_epoch
+                else self.arm_epoch()
             )
         if walk is not None:
             if walk.skip_types and isinstance(cue, walk.skip_types):
@@ -1942,6 +1960,8 @@ class CueHandler:
         nothing (D31 c), and a child on stage is never cut (A3)."""
         with self._lock:
             # Tested in the same section that sets the flags (869feynrj S0-1).
+            if self.run_over_locked():
+                return False
             if (
                 getattr(cue, "_revealed", False)
                 or not getattr(cue, "_playing", False)
@@ -2864,7 +2884,7 @@ class CueHandler:
         Logger.info(f"GO command received. Starting cue {cue.id}")
 
         if arm_epoch is None:
-            arm_epoch = self._epoch_here()
+            arm_epoch = self.arm_epoch()
         is_continuation = pass_ is not None and not retake
         if not getattr(cue, "loaded", False) and chain_pass.cue_enabled(cue):
             Logger.info(
@@ -3040,7 +3060,7 @@ class CueHandler:
         if seed_ms is None:
             seed_ms = mtc.main_tc.milliseconds_exact
         if arm_epoch is None:
-            arm_epoch = self._epoch_here()
+            arm_epoch = self.arm_epoch()
         why = why or chain_pass.current_why()
         if why not in (None, "go") and not self._first_entry_at(
             start_cue, seed_ms, arm_epoch
@@ -3143,7 +3163,7 @@ class CueHandler:
         try:
             # The pass context (run_cue.installed_pass): the readers on this
             # thread compare against this pass, not the cue's attributes.
-            with installed_pass(go_gen, cue, arm_epoch):
+            with installed_pass(go_gen, cue, arm_epoch, self):
                 self._run_cue_pass(
                     cue,
                     mtc,
@@ -3187,10 +3207,11 @@ class CueHandler:
             Logger.debug(f"Captured MTC snapshot for cue {cue.id}: {frozen_mtc_ms}ms")
 
         arrival_ms = frozen_mtc_ms
-        if getattr(cue, "_dispatch_arrival_ms", None) is None:
-            # go() records this under its accept lock; only the manual-GO /
-            # go_at_end paths (no seed) resolve their anchor here.
-            cue._dispatch_arrival_ms = arrival_ms
+        with self.still_own(cue) as own:
+            if own and getattr(cue, "_dispatch_arrival_ms", None) is None:
+                # go() records this under its accept lock; only the manual-GO /
+                # go_at_end paths (no seed) resolve their anchor here.
+                cue._dispatch_arrival_ms = arrival_ms
         # Single prewait application point (Fable 1.2): the cue's media and reveal
         # are anchored at start = arrival + prewait. prewait is NO LONGER a
         # wall-clock sleep — _reveal_wait turns it into a real MTC-timeline gap.
@@ -3218,7 +3239,9 @@ class CueHandler:
             isinstance(cue, ActionCue)
             and getattr(cue, "action_type", None) == "stop_project"
         ):
-            cue._held_back = holds
+            with self.still_own(cue) as own:
+                if own:
+                    cue._held_back = holds
         if unroll and holds:
             Logger.info(
                 f"stop_project cue {cue.id}: chain break, the cues after it "
@@ -3276,7 +3299,7 @@ class CueHandler:
         # and its hand-over: the cue is enabled.
         failed_arm = endless = False
         if cue._local and silent:
-            cue._end_mtc = None
+            self._set_end(cue, None)
             if self._follows_out(cue):
                 # Its hand-over, start + postwait, told at its dispatch, so
                 # the other nodes pre-arm and wait as for any follow.
@@ -3360,10 +3383,13 @@ class CueHandler:
             # Nothing of this pass waits for a cue that does nothing here.
             self._steps_done_for(cue, pass_)
             endless = decided and self._endless(cue)
-            cue._end_mtc = (
-                self._failed_arm_end(cue, mtc, start_ms)
-                if decided and not endless
-                else None
+            self._set_end(
+                cue,
+                (
+                    self._failed_arm_end(cue, mtc, start_ms)
+                    if decided and not endless
+                    else None
+                ),
             )
             if self._wait_mtc(cue, mtc, start_ms, go_gen) != "stopped":
                 self._log_silent(cue, mtc)
@@ -3381,7 +3407,7 @@ class CueHandler:
                 # Several owners, decided off: silent on every owner, each
                 # announcing the same hand-over, start + postwait.
                 silent = True
-                cue._end_mtc = None
+                self._set_end(cue, None)
                 if self._follows_out(cue):
                     self._announce_follow(cue, go_gen, start_ms, follow)
                 if self._wait_mtc(cue, mtc, start_ms, go_gen) != "stopped":
@@ -3417,7 +3443,7 @@ class CueHandler:
                 # A cue every node runs, off as every node sees it at its
                 # start: no output in this pass, and no body (D27 point 2).
                 silent = True
-                cue._end_mtc = None
+                self._set_end(cue, None)
                 self._log_silent(cue, mtc)
                 if isinstance(cue, DmxCue):
                     with self._lock:
@@ -3425,7 +3451,9 @@ class CueHandler:
                 gate = "silent"
             elif plays and getattr(cue, "_scene_withheld", False):
                 # Enabled since its scene was due: the scene goes late, now.
-                cue._scene_withheld = False
+                with self.still_own(cue) as own:
+                    if own:
+                        cue._scene_withheld = False
                 self._arm_dmx_for_scene(cue)
                 guard = _SetupGuard(self._lock, cue, go_gen)
                 try:
@@ -3456,7 +3484,8 @@ class CueHandler:
                         # Same section: a cross-node follow cancel deciding
                         # "not started yet" must never see _revealed set
                         # without its stamp.
-                        cue._revealed_at = monotonic()
+                        cue._revealed_at = revealed_at = monotonic()
+                        cue._scene_out = None  # a DMX scene fires now, as sent
                         child = self._owned_cuelist_child(cue, go_gen)
                         if child is not None and not self._child_current_locked(
                             cue, child, go_gen, at_reveal=True
@@ -3503,8 +3532,6 @@ class CueHandler:
                         f"({start_ms:.0f} ms), so it has no length"
                     )
                 if do_reveal:
-                    cue._scene_out = None  # a DMX scene fires now, as sent
-                    revealed_at = cue._revealed_at
                     follow.revealed = True
                     self._log_revealed(cue, mtc, start_ms, child)
                     if skip_child is None:
@@ -4146,8 +4173,13 @@ class CueHandler:
         if held is None:
             return
         continues = self._chain_continues(cue)
+        with self._lock:
+            # ``p`` is the pass of a run still alive, and so is what follows
+            # refused by itself after a STOP (1amfwm7pwmh).
+            if self.run_over_locked() or getattr(cue, "_pass", None) is not p:
+                return
+            cue._held_back = not continues
         if continues and held:
-            cue._held_back = False
             nxt, arrival = self._next_local_fire(cue, p)
             Logger.info(
                 f"stop_project cue {cue.id} disabled: the cues behind it play at "
@@ -4159,7 +4191,6 @@ class CueHandler:
             if nxt is not None:
                 self.go(nxt, mtc, arrival, pass_=p)
         elif not continues and not held:
-            cue._held_back = True
             Logger.info(
                 f"stop_project cue {cue.id} enabled: the cues behind it are held back"
             )

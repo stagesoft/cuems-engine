@@ -41,7 +41,7 @@ class TestNotifyStopProject:
             patch("cuemsengine.NodeEngine.CUE_HANDLER") as ch,
             patch("cuemsengine.NodeEngine.threading.Timer") as timer,
         ):
-            ne._notify_stop_project("cue-1")
+            ne._notify_stop_project("cue-1", 42)
         send = ch.communications_thread.send_operation_nowait
         send.assert_called_once()
         op = send.call_args.args[0]
@@ -59,23 +59,37 @@ class TestNotifyStopProject:
             patch("cuemsengine.NodeEngine.threading.Timer") as timer,
             patch("cuemsengine.NodeEngine.Logger") as log,
         ):
-            ne._notify_stop_project("cue-1")
+            ne._notify_stop_project("cue-1", 42)
         ch.communications_thread.send_operation_nowait.assert_not_called()
         timer.assert_not_called()
         assert log.info.called
         assert not log.warning.called
 
     def test_skips_when_no_run_is_in_progress(self):
+        """An action revealed when there was none; the node has none either."""
         ne = _node(run_seq=None)
         with (
             patch("cuemsengine.NodeEngine.CUE_HANDLER") as ch,
             patch("cuemsengine.NodeEngine.threading.Timer") as timer,
             patch("cuemsengine.NodeEngine.Logger") as log,
         ):
-            ne._notify_stop_project("cue-1")
+            ne._notify_stop_project("cue-1", None)
         ch.communications_thread.send_operation_nowait.assert_not_called()
         timer.assert_not_called()
         assert log.info.called
+
+    @pytest.mark.parametrize("now", (43, None))
+    def test_skips_when_its_run_is_over(self, now):
+        """1amfwm7pwmh: a STOP, and a new GO, between the action and its
+        message: it must not end the new run."""
+        ne = _node(run_seq=now)
+        with (
+            patch("cuemsengine.NodeEngine.CUE_HANDLER") as ch,
+            patch("cuemsengine.NodeEngine.threading.Timer") as timer,
+        ):
+            ne._notify_stop_project("cue-1", 42)
+        ch.communications_thread.send_operation_nowait.assert_not_called()
+        timer.assert_not_called()
 
     def test_warns_without_a_relay(self):
         ne = _node()
@@ -84,7 +98,7 @@ class TestNotifyStopProject:
             patch("cuemsengine.NodeEngine.CUE_HANDLER") as ch,
             patch("cuemsengine.NodeEngine.Logger") as log,
         ):
-            ne._notify_stop_project("cue-1")
+            ne._notify_stop_project("cue-1", 42)
         ch.communications_thread.send_operation_nowait.assert_not_called()
         assert log.warning.called
 
@@ -98,7 +112,7 @@ class TestNotifyStopProject:
             ch.communications_thread.send_operation_nowait.side_effect = RuntimeError(
                 "loop down"
             )
-            ne._notify_stop_project("cue-1")
+            ne._notify_stop_project("cue-1", 42)
         assert log.error.called
         timer.assert_not_called()
 
@@ -148,9 +162,10 @@ class TestSink:
                     "status": "applied",
                     "target_id": None,
                     "origin_cue_id": "cue-1",
+                    "_run_seq": 42,
                 }
             )
-        notify.assert_called_once_with("cue-1")
+        notify.assert_called_once_with("cue-1", 42)
 
     def test_ignores_a_rejected_stop_project(self):
         ne = _node()

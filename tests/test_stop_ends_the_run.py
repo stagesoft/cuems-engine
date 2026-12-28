@@ -13,7 +13,10 @@ and acts in that same hold.
 thread once, notes every line of the engine's cue code it goes through where a
 STOP could land (the lock is free), and runs it again once per line with a
 STOP put exactly there, the cues armed again and, in the second round, a new
-GO. Nothing the old thread does afterwards may show.
+GO. The STOP and the new GO run on a thread of their own, as in the engine: on
+the old cue's they would belong to its run, and the new GO be refused. Nothing
+the old thread does afterwards may show; after a new GO, it may not write any
+attribute of a cue either (``_watched``).
 
 Not covered, on purpose: what a thread sends to its own player (the STOP waits
 50 ms and then resets every player), and a message to the controller already on
@@ -26,13 +29,13 @@ import os
 import sys
 import uuid
 from functools import cache
-from threading import Lock
+from threading import Lock, Thread
 from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from cuemsutils.cues import ActionCue, AudioCue, CueList, VideoCue
+from cuemsutils.cues import ActionCue, AudioCue, CueList, DmxCue, VideoCue
 from cuemsutils.cues.FadeCue import FadeCue
 from cuemsutils.tools.CTimecode import CTimecode
 
@@ -40,6 +43,7 @@ import cuemsengine.cues.ActionHandler  # noqa: F401
 import cuemsengine.cues.CueHandler  # noqa: F401
 import cuemsengine.cues.loop_cue  # noqa: F401
 import cuemsengine.cues.run_cue  # noqa: F401
+import cuemsengine.NodeEngine  # noqa: F401
 from cuemsengine.cues import chain_pass
 from tests.test_dispatch_reorder import _FakeMtc
 
@@ -48,6 +52,7 @@ AH = sys.modules["cuemsengine.cues.ActionHandler"]
 CH = sys.modules["cuemsengine.cues.CueHandler"]
 LC = sys.modules["cuemsengine.cues.loop_cue"]
 RC = sys.modules["cuemsengine.cues.run_cue"]
+NE = sys.modules["cuemsengine.NodeEngine"]
 
 CUES_DIR = os.path.dirname(CH.__file__) + os.sep
 START = 10_000.0
@@ -89,8 +94,25 @@ def _tc(ms):
     return CTimecode(start_seconds=ms / 1000)
 
 
+#: What is told of each attribute written on a cue: the stage's, while the old
+#: thread goes on after a new GO.
+_on_write = [None]
+
+
+@cache
+def _watched(cls):
+    """``cls`` telling every attribute written on it."""
+
+    def __setattr__(self, name, value):
+        cls.__setattr__(self, name, value)
+        if _on_write[0] is not None:
+            _on_write[0](self, name)
+
+    return type(cls.__name__, (cls,), {"__setattr__": __setattr__})
+
+
 def _cue(name, cls=AudioCue, pre=40, post=0, post_go="pause", target=None, **kw):
-    c = cls({"id": str(uuid.uuid4())})
+    c = _watched(cls)({"id": str(uuid.uuid4())})
     c.name, c.post_go = name, post_go
     c.enabled = kw.pop("enabled", True)
     c.prewait, c.postwait = _tc(pre), _tc(post)
@@ -114,6 +136,7 @@ def _cue(name, cls=AudioCue, pre=40, post=0, post_go="pause", target=None, **kw)
     if c._fails:
         c.loaded = False
     c._several = kw.pop("several", False)
+    c._raises = kw.pop("raises", False)
     c._endless = kw.pop("_endless", False)
     for k, v in kw.items():
         setattr(c, k, v)
@@ -127,6 +150,18 @@ def _action(kind, on, **kw):
         a.action_target = str(on.id)
     a._action_target_object = on
     return a
+
+
+def _dmx(name, **kw):
+    c = _cue(name, DmxCue, **kw)
+    c.fadein_time, c.fadeout_time = 100, 0
+    return c
+
+
+def _unarmed(cue):
+    """``cue`` as an arm missed by the load leaves it."""
+    cue.loaded = False
+    return cue
 
 
 def _playing(name="P", **kw):
@@ -159,7 +194,6 @@ class _Stage:
         relay.pending_instants = lambda: []
         relay.announce = lambda c, *a: self.note("announce", c.id)
         relay.cancel = lambda c, *a: self.note("cancel", c.id)
-        ch.arm = self.arm
         ch._arm_ahead = lambda *a, **k: []
         ch._release_cue_resources = lambda c, *a, **k: self.note("released", c.id)
         ch._several_owners = lambda c: bool(c._several)
@@ -188,12 +222,28 @@ class _Stage:
                 stage.note("start", self.call[1][0].id)
 
         class AtOnce(Started):
-            def start(self):
-                self.call[0](*self.call[1], **self.call[2])
+            """A thread that runs no pass, run to its end at once."""
 
-        def sink(outcome):
-            if outcome["status"] == "applied" and outcome["target_id"] is None:
-                self.note("stop_project", outcome.get("origin_cue_id"))
+            def start(self):
+                ctx, RC._PASS.ctx = RC.current_pass(), None
+                try:
+                    self.call[0](*self.call[1], **self.call[2])
+                finally:
+                    RC._PASS.ctx = ctx
+
+        # What NodeEngine does about an action, the real code.
+        node = object.__new__(NE.NodeEngine)
+        node._project_generation, node.mtc_listener = 0, self.mtc
+        node._follow_relay = relay
+        node._notify_cue_enabled = lambda *a, **k: None
+        node.cm = SimpleNamespace(node_uuid="here")
+        node._arm_stop_project_watchdog = lambda *a: None
+        comms.send_operation_nowait = lambda op: self.note(
+            f"{op.target} of run {op.data['run_seq']}", op.data["cue"]
+        )
+        home = chain_pass.FlagHome("load", {})
+        for c in self.cues:
+            c._flag_home = home
 
         def sleep(seconds):
             self.mtc.advance(seconds)
@@ -206,6 +256,8 @@ class _Stage:
             patch.object(LC, "sleep", sleep),
             patch.object(AH, "time", SimpleNamespace(sleep=sleep)),
             patch.object(CH, "Thread", Started),
+            patch.object(CH, "arm_cue", self.arm_cue),
+            patch.object(CH, "CUE_HANDLER", ch),
             patch.object(AH.threading, "Thread", AtOnce),
             patch.object(player, "get_gradient_client", lambda: gradient),
             patch.object(player, "live_audio_players", lambda: []),
@@ -213,10 +265,11 @@ class _Stage:
                 player, "audio_player", lambda c: SimpleNamespace(caps=frozenset())
             ),
             patch.object(player, "get_audio_mixer", lambda *a: None),
-            patch.object(RC, "_audio_ports_ok_at_go", lambda *a, **k: True),
+            patch.object(RC, "_audio_ports_ok_at_go", self.ports_ok),
             patch.object(LC, "START_GATE", _Null()),
             patch.object(AH.ACTION_HANDLER, "_cue_handler", ch),
-            patch.object(AH.ACTION_HANDLER, "_result_sink", sink),
+            patch.object(AH.ACTION_HANDLER, "_result_sink", node._action_result_sink),
+            patch.object(NE, "CUE_HANDLER", ch),
             patch.object(AH.ACTION_HANDLER, "_emit_enabled", True),
         ]
 
@@ -231,19 +284,35 @@ class _Stage:
         self.ch._armed_cues.append(cue)
         self.ch._armed_cues_set.add(cue.id)
 
-    def arm(self, cue, init=False, walk=None, epoch=None, wait_report=None):
-        if epoch is not None and epoch != self.ch._disarm_epoch:
-            return False
-        if cue.loaded or cue._fails or not cue.enabled or not cue._local:
-            return False
-        self._publish(cue)
-        self.note("armed", cue.id)
+    @staticmethod
+    def ports_ok(cue, *a, **k):
+        if cue._raises:
+            raise RuntimeError("the setup fails")
         return True
+
+    def arm_cue(self, cue):
+        """What the real arm() builds a player with."""
+        if cue._fails:
+            raise RuntimeError("no player")
+        self.note("armed", cue.id)
 
     def stop(self, go_again=False):
         """STOP and arm again, as NodeEngine.stop_playback does; then, if
-        asked, a new GO."""
+        asked, a new GO. On a thread of its own, like the engine's."""
+        went = []
+
+        def run():
+            self._stop(go_again)
+            went.append(True)
+
+        thread = Thread(target=run)
+        thread.start()
+        thread.join(20)
+        assert went, "the STOP did not go through"
+
+    def _stop(self, go_again):
         ch = self.ch
+        ch._follow.run_seq = None
         ch.stop_all_cues()
         with ch._lock:
             ch._disarm_epoch += 1  # disarm_all's
@@ -257,10 +326,20 @@ class _Stage:
                 self._publish(c)
                 c._stop_requested = False
         if go_again:
-            ch.go(self.watched, self.mtc, self.mtc.now + 1000.0)
+            ch._follow.run_seq = 2
+            new = ch.go(self.watched, self.mtc, self.mtc.now + 1000.0)
+            assert new is not None, "the new GO was refused"
+            _on_write[0] = self._wrote
         self.effects.clear()
         self.queue.clear()
         self.stopped_at = self.state()
+
+    def _wrote(self, cue, name):
+        if name == "_toggle_records" and chain_pass._FLAG_LOCK._is_owned():
+            return  # an empty list where there was none, in one hold
+        if name == "loaded" and cue.id in self.ch._arming_registry():
+            return  # under the old arm's claim: the new run's waits for it
+        self.note(f"wrote {name}", cue.id)
 
     def state(self):
         """What the next run finds."""
@@ -299,6 +378,7 @@ class _Stage:
                 target(*args, **kwargs)
             finally:
                 sys.settrace(before)
+                _on_write[0] = None
         finally:
             for p in reversed(self.patches):
                 p.stop()
@@ -380,35 +460,40 @@ MESSAGES = {
 }
 
 
+HARMLESS_WRITES = {
+    # Always True, on a cue that is a list's child in every run.
+    "wrote _in_cuelist",
+}
+
+
 def _after_a_stop_at_every_line(build, go_again):
     seen = {}
     stage = build()
     stage.run(_tracer(stage, lambda at: seen.setdefault(at, None)))
     assert len(seen) > 30, "the trace saw nothing"
-    # From here on a stop_project's message is decided; the relay drops it if
-    # the STOP came, and the controller by its run_seq after a new GO.
-    handled = [n for n, p in enumerate(seen) if p[0][0] == "_handle_stop_project"]
-    sent = handled[-1] if handled else len(seen)
     wrong = []
-    for n, point in enumerate(seen):
+    for point in seen:
         chain_pass.forget()
         stage = build()
 
         def on_line(_):
             stage.stop(go_again)
-            stage.releasing = set(stage.ch._arming_registry())
+            stage.claimed = set(stage.ch._arming_registry())
 
         stage.run(_tracer(stage, on_line, point))
         if stage.stopped_at is None:
             wrong.append((point[:2], "not reached"))
             continue
-        releasing = {stage.name(i) for i in stage.releasing}
+        claimed = {stage.name(i) for i in stage.claimed}
         effects = [
             e
             for e in stage.effects
             if not (e[0] == "finished" and MESSAGES & {f for f, _ in point})
-            and not (e[0] == "stop_project" and n >= sent)
-            and not (e[0] == "released" and e[1] in releasing)
+            # It names the run it ends: the controller drops it.
+            and e[0] != "stop_project of run 1" and e[0] not in HARMLESS_WRITES
+            # Begun before the STOP: a release the new arm waits for, or an arm
+            # that is thrown away at its publish gate.
+            and not (e[0] in ("released", "armed") and e[1] in claimed)
         ]
         now = stage.state()
         changed = [k for k, v in stage.stopped_at.items() if now[k] != v]
@@ -469,8 +554,12 @@ SCENARIOS = {
         _cue("A", fails=True, loop=0, _endless=True)
     ),
     "disabled": lambda: _follow(_cue("A", enabled=False, post=60)),
+    "DMX": lambda: _follow(_dmx("A")),
+    "DMX, not armed": lambda: _follow(_unarmed(_dmx("A"))),
+    "DMX, disabled": lambda: _follow(_dmx("A", enabled=False)),
     "failed arm": lambda: _follow(_cue("A", fails=True, post=60)),
     "failed arm, three passes": lambda: _follow(_cue("A", fails=True, loop=3)),
+    "a setup that raises": lambda: _follow(_cue("A", raises=True)),
     "two owners": lambda: _follow(_cue("A", several=True)),
     "two owners, failed arm": lambda: _follow(_cue("A", several=True, fails=True)),
     "two owners, off": lambda: _follow(_cue("A", several=True, enabled=False)),
@@ -490,6 +579,7 @@ SCENARIOS = {
     "fade": _fades,
     "stop_project": lambda: _Stage(_action("stop_project", None)),
     "list of an audio": lambda: _list(_cue("child", pre=0)),
+    "list of an audio not armed": lambda: _list(_unarmed(_cue("child", pre=0))),
     "list of a play": lambda: _list(_action("play", _cue("T"), pre=0)),
 }
 
@@ -525,9 +615,10 @@ class TestTheStageItself:
             ("disabled", ("start", "N")),
             ("failed arm", ("start", "N")),
             ("two owners", ("announce", "A")),
+            ("a setup that raises", ("finished", "A")),
             ("play", ("start", "T")),
             ("stop", ("released", "T")),
-            ("stop_project", ("stop_project", "stop_project action")),
+            ("stop_project", ("stop_project of run 1", "stop_project action")),
             ("list of a play", ("start", "T")),
         ),
     )
@@ -570,3 +661,29 @@ def test_a_thread_that_runs_no_pass_is_never_over():
     with stage.ch._lock:
         assert stage.ch.run_over_locked() is False
         assert stage.ch.run_over_locked(stage.watched) is False
+
+
+@pytest.mark.parametrize("cls", (AudioCue, VideoCue))
+def test_an_old_loop_leaves_the_cue_to_a_newer_go(cls):
+    """A cue started again while its loop runs, with no STOP: the old thread
+    must not go on looping on the new pass's times."""
+    cue = _cue("A", cls, loop=0)
+    mtc = _FakeMtc(START)
+    cue._start_mtc, cue._end_mtc = _tc(START), _tc(START + 200)
+    cue._go_generation = 1
+    new = _tc(START + 5000), _tc(START + 5200)
+
+    def sleep(seconds):
+        mtc.advance(seconds)
+        assert mtc.now < START + 2000, "the old loop goes on"
+        if mtc.now > START + 100 and cue._go_generation == 1:
+            cue._go_generation = 2
+            cue._start_mtc, cue._end_mtc = new
+
+    with (
+        patch.object(LC, "sleep", sleep),
+        patch.object(LC, "START_GATE", _Null()),
+        RC.installed_pass(1, cue),
+    ):
+        LC.loop_cue(cue, mtc)
+    assert (cue._start_mtc, cue._end_mtc) == new

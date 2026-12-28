@@ -763,9 +763,13 @@ def _handle_stop_project(
     with _live_run(ch) as alive:
         if not alive:
             return _run_is_over("stop_project", None)
-        return ActionHandler._action_result(
+        out = ActionHandler._action_result(
             "applied", "stop_project", None, origin_cue_id=str(action_cue.id)
         )
+        # The run it ends, private to this process: the message leaves after
+        # this hold, and must not name a run begun since (1amfwm7pwmh).
+        out["_run_seq"] = getattr(getattr(ch, "_follow", None), "run_seq", None)
+        return out
 
 
 def _handle_fade_action(

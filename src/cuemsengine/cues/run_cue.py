@@ -74,13 +74,14 @@ _PASS = threading.local()
 
 
 @contextmanager
-def installed_pass(go_gen: int, owner=None, arm_epoch: int | None = None):
+def installed_pass(go_gen: int, owner=None, arm_epoch: int | None = None, handler=None):
     """Install the pass context for this thread (see _PASS)."""
     previous = getattr(_PASS, "ctx", None)
     ctx = SimpleNamespace(
         gen=go_gen,
         owner=owner,
         arm_epoch=arm_epoch,
+        handler=handler,
         follow_committed=None,
         fade_here=None,
     )
@@ -94,6 +95,19 @@ def installed_pass(go_gen: int, owner=None, arm_epoch: int | None = None):
 def current_pass():
     """The pass context of this thread, or None (tests, direct calls)."""
     return getattr(_PASS, "ctx", None)
+
+
+@contextmanager
+def still_own(cue):
+    """CueHandler.still_own for this thread's pass: the lock held, and
+    whether the cue is still its own. Without a pass (tests, direct calls) it
+    is, and no lock is taken."""
+    handler = getattr(current_pass(), "handler", None)
+    if handler is None:
+        yield True
+        return
+    with handler.still_own(cue) as own:
+        yield own
 
 
 def _skipped(cue) -> None:
