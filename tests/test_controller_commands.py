@@ -164,9 +164,12 @@ class TestStopScriptRefactored:
         controller.set_status("running", "yes")
         with patch.object(controller, "_forward_command_to_nodes") as mock_fwd:
             controller.stop_script("stop")
-            # 1amfwm7k6dv: the STOP names the standby cue; no script, none.
+            # 1amfwm7k6dv: the STOP names the standby cue and its load, and
+            # carries flags; no script: none of the three.
             mock_fwd.assert_called_once_with(
-                "/engine/command/stop", "stop", extra={"standby": ""}
+                "/engine/command/stop",
+                "stop",
+                extra={"standby": "", "load": None, "flags": {}},
             )
 
     def test_stop_returns_true(self, controller):

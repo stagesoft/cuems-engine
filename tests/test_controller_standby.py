@@ -3,8 +3,8 @@
 # SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
 """The controller owns the standby cue and the flags (1amfwm7k6dv, AC4).
 
-The standby cue after each event that writes it; the flag rule F1, F2, F5
-and F7 (a load has a token, a UI toggle a number, a report is taken only
+The standby cue after each event that writes it; the flag rule F1, F2, F5,
+F6 and F7 (a load has a token, a UI toggle a number, a report is taken only
 from the own box, for the load held, and when no later click overrides it);
 what a load, an unload, a GO and a STOP do to one another (E9), a refused
 load's answer included; ``armed`` and the timecode (E8).
@@ -218,7 +218,11 @@ def test_a_stop_puts_it_back_on_the_first_enabled_cue_and_names_it(ctrl):
     ctrl.stop_script("stop")
     assert ctrl._standby is ctrl.script.find(B)
     assert ctrl.get_status("nextcue") == B
-    assert _sent(ctrl)[-1] == ("stop", "stop", {"standby": B})
+    assert _sent(ctrl)[-1] == (
+        "stop",
+        "stop",
+        {"standby": B, "load": ctrl._load_token, "flags": {}},
+    )
 
 
 def test_a_stop_with_no_enabled_cue_names_none(ctrl):
@@ -228,7 +232,7 @@ def test_a_stop_with_no_enabled_cue_names_none(ctrl):
         ctrl._cue_enabled_handler(f"{cue} 0")
     ctrl.stop_script("stop")
     assert ctrl._standby is None
-    assert _sent(ctrl)[-1] == ("stop", "stop", {"standby": ""})
+    assert _sent(ctrl)[-1][2]["standby"] == ""
 
 
 def test_a_stop_while_nothing_runs_changes_nothing(ctrl):
@@ -561,6 +565,117 @@ def test_the_reports_of_a_second_run_are_taken(ctrl):
     assert _sent(ctrl, "go")[-1][1]["next"] == C  # decided before the report
     _report(ctrl, B, True, c=2)
     assert ctrl.cue_enabled_status[B] is True
+
+
+# ---------------------------------------------------------------------------
+# the flags a STOP carries: F6
+# ---------------------------------------------------------------------------
+
+
+def _acts(name, action, target):
+    made = kit.cue(name)
+    made.action_type = action
+    made.action_target = target
+    return made
+
+
+def _aimed():
+    """B is aimed at twice, D is in a CueList inside a CueList, L is a
+    CueList; A by a ``play`` only, C by nothing; the top list by one."""
+    inner = kit.cuelist("inner", [kit.cue("D")])
+    script = kit.Script(
+        kit.cue("A"),
+        _acts("off-B", "disable", B),
+        _acts("on-B", "enable", B),
+        _acts("off-D", "disable", kit.cue_id("D")),
+        _acts("off-L", "disable", kit.cue_id("L")),
+        _acts("play-A", "play", A),
+        _acts("off-lost", "disable", kit.cue_id("not in the script")),
+        kit.cue("B"),
+        kit.cue("C"),
+        kit.cuelist("L", [inner]),
+    )
+    script.cuelist.contents.append(_acts("off-top", "disable", script.cuelist.id))
+    return script
+
+
+def _flags(ctrl):
+    """The flags of the last STOP, by cue name."""
+    name = {kit.cue_id(n): n for n in "ABCDL"}
+    return {name[k]: v for k, v in _sent(ctrl, "stop")[-1][2]["flags"].items()}
+
+
+def _run_and_stop(ctrl, *between):
+    ctrl.go_script(None)
+    for step in between:
+        step()
+    ctrl.stop_script("stop")
+    _armed(ctrl, OWN)
+
+
+def test_a_stop_carries_the_flag_of_each_cue_an_action_aims_at(ctrl):
+    _load(ctrl, _aimed)
+    _run_and_stop(ctrl, lambda: _report(ctrl, B, False))
+    assert _flags(ctrl) == {"B": [1, False], "D": [1, True], "L": [1, True]}
+    assert _sent(ctrl, "stop")[-1][2]["load"] == ctrl._load_token
+
+
+def test_a_stops_number_is_the_cues_next(ctrl):
+    """One count with the UI toggles; a second STOP takes the next ones."""
+    _load(ctrl, _aimed)
+    ctrl._cue_enabled_handler(f"{B} 0")
+    ctrl._cue_enabled_handler(f"{B} 1")
+    _run_and_stop(ctrl)
+    assert _flags(ctrl) == {"B": [3, True], "D": [1, True], "L": [1, True]}
+    ctrl._cue_enabled_handler(f"{B} 0")
+    assert _sent(ctrl, "cue_enabled")[-1][2]["n"] == 4
+    _run_and_stop(ctrl)
+    assert _flags(ctrl) == {"B": [5, False], "D": [2, True], "L": [2, True]}
+
+
+def test_a_stop_while_nothing_runs_takes_no_number(ctrl):
+    _load(ctrl, _aimed)
+    ctrl.stop_script("stop")
+    assert _sent(ctrl, "stop") == [] and ctrl._toggle_n == {}
+
+
+def test_a_report_a_stop_overtook_is_dropped_and_a_later_one_taken(ctrl, caplog):
+    _load(ctrl, _aimed)
+    _run_and_stop(ctrl)
+    with caplog.at_level(logging.INFO):
+        _report(ctrl, B, False, after=0, c=1)
+    assert ctrl.cue_enabled_status[B] is True
+    (line,) = _lines(caplog, logging.INFO, "Flag report")
+    assert line.endswith("a UI toggle or a STOP made after it has the last word")
+    ctrl.go_script(None)
+    _report(ctrl, B, False, after=1, c=2)
+    assert ctrl.cue_enabled_status[B] is False
+
+
+def test_the_standby_cue_and_the_flags_are_of_one_instant(ctrl):
+    """The first cue is off by an ActionCue: the STOP names the second and
+    carries that flag."""
+
+    def make():
+        return kit.Script(kit.cue("A"), kit.cue("B"), _acts("off-A", "disable", A))
+
+    _load(ctrl, make)
+    _run_and_stop(ctrl, lambda: _report(ctrl, A, False))
+    beside = _sent(ctrl, "stop")[-1][2]
+    assert beside["standby"] == B and _flags(ctrl) == {"A": [1, False]}
+
+
+def test_a_stop_whose_flags_cannot_be_made_goes_out_without_them(ctrl, caplog):
+    _load(ctrl, _aimed)
+    ctrl.go_script(None)
+    with (
+        patch.object(ctrl, "_stop_flags", side_effect=RuntimeError("no")),
+        caplog.at_level(logging.ERROR),
+    ):
+        ctrl.stop_script("stop")
+    assert set(_sent(ctrl, "stop")[-1][2]) == {"standby", "load"}
+    assert ctrl.get_status("running") == "no" and ctrl._toggle_n == {}
+    assert len(_lines(caplog, logging.ERROR, "STOP: the flags")) == 1
 
 
 # ---------------------------------------------------------------------------
