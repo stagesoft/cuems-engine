@@ -15,6 +15,7 @@ from typing import Callable
 
 from cuemsutils.cues import ActionCue, AudioCue, CueList, DmxCue, VideoCue
 from cuemsutils.cues.Cue import Cue
+from cuemsutils.cues.FadeCue import FadeCue
 from cuemsutils.log import Logger, logged
 from cuemsutils.tools.CTimecode import CTimecode
 
@@ -2478,6 +2479,8 @@ class CueHandler:
         p.steps = {}
         for c, _ in p.layout:
             try:
+                # The round before it, until this one's anchor (target_on).
+                c._pass_before = getattr(c, "_pass", None)
                 c._pass = p
             except Exception:
                 pass
@@ -3363,6 +3366,7 @@ class CueHandler:
                     Logger.error(f"run_cue failed for DmxCue {cue.id}: {e}")
             if gate not in ("stopped", "silent"):
                 skip_child = None
+                fade_here, fade_off = None, False
                 # Commit under the same lock the stop walk takes, so a cancel
                 # landing inside the 20ms poll gap cannot leak a reveal past it.
                 with self._lock:
@@ -3395,6 +3399,15 @@ class CueHandler:
                                 follow_target,
                                 cue if cue is not follow_target else None,
                             )
+                        if isinstance(cue, FadeCue):
+                            # Its length and whether this node does it, in
+                            # this section: a newer GO's end is not touched.
+                            on, fade_here = self._fade_target_locked(
+                                cue, start_ms, getattr(pass_, "root_seq", 0) or 0
+                            )
+                            if not on:
+                                cue._end_mtc = None
+                                fade_off = True
                         # Committed or legacy reveal, decided here under the
                         # lock and handed to reveal_audioCue (review fix 7).
                         ctx = current_pass()
@@ -3405,6 +3418,12 @@ class CueHandler:
                                 is True
                                 and getattr(cue, "_follow_gen", None) == go_gen
                             )
+                            ctx.fade_here = fade_here
+                if fade_off:
+                    Logger.info(
+                        f"FadeCue {cue.id}: its target is off at its start "
+                        f"({start_ms:.0f} ms), so it has no length"
+                    )
                 if do_reveal:
                     cue._scene_out = None  # a DMX scene fires now, as sent
                     revealed_at = cue._revealed_at
@@ -3505,9 +3524,8 @@ class CueHandler:
         # next; pause: pre→body→post→standby), and the cue stays illuminated
         # through it. Base end of the body on the MTC timeline; fallbacks for
         # cues that never set _end_mtc (plain ActionCue body=0; aborted A/V
-        # setup; CueList) — and guard against a stale _end_mtc left by a
-        # previous GO of this object. (FadeCue DOES set a real _end_mtc via
-        # _handle_fade_action — used as-is.)
+        # setup; CueList; a FadeCue whose target is off) — and guard against a
+        # stale _end_mtc left by a previous GO of this object.
         fire_seed_ms = self._follow_instant_ms(cue, start_ms)
 
         tail = (
@@ -3644,6 +3662,40 @@ class CueHandler:
         if isinstance(cue, CueList) and hasattr(cue, "_list_on"):
             return bool(cue._list_on)  # decided at its setup (Design §2)
         return self._common(cue, start_ms)
+
+    def _fade_target_locked(
+        self, fade: Cue, start_ms: float, root: int
+    ) -> tuple[bool, bool]:
+        """(on, here) for a FadeCue at its start (1amfwm7qc40). ``on``: its
+        target is on, the same answer on every node (chain_pass.target_on);
+        the fade's length and its hand-over follow it. ``here``: this node
+        does the fade: also when the answer is "off" and the target is on
+        stage here, which only this node knows. A fade with no target keeps
+        its length (execute_action refuses it). ``root``: the pass's
+        root_seq. Call with self._lock held."""
+        target = getattr(fade, "_action_target_object", None)
+        if target is None:
+            return True, True
+        on = chain_pass.target_on(target, start_ms, root, self._last_stop_chain_epoch)
+        return on, on or bool(
+            getattr(target, "_playing", False)
+            and not getattr(target, "_stop_requested", False)
+            and (
+                getattr(target, "_revealed", False)
+                or getattr(target, "_superseded_playing", False)
+            )
+        )
+
+    def fade_target_on(self, fade: Cue, start_ms: float | None, mtc) -> bool:
+        """Whether this node does a fade that starts at ``start_ms`` (None:
+        now), for one that has no pass of its own (a CueList's child)."""
+        if start_ms is None:
+            start_ms = mtc.main_tc.milliseconds_exact
+        ctx = current_pass()
+        owner = fade if ctx is None or ctx.owner is None else ctx.owner
+        root = getattr(getattr(owner, "_pass", None), "root_seq", 0) or 0
+        with self._lock:
+            return self._fade_target_locked(fade, start_ms, root)[1]
 
     def _decide_instant(self, cue: Cue, start_ms: float) -> float:
         """When the owners of a cue with several decide: start - W, or the
@@ -3902,9 +3954,9 @@ class CueHandler:
         """When an Auto follow fires its target: the body's end on the MTC
         timeline plus the postwait. The one expression both the fire and the
         announcement use. Fallbacks for cues that never set _end_mtc (plain
-        ActionCue body=0; aborted A/V setup; CueList) and a stale _end_mtc
-        left by a previous GO of this object. (FadeCue DOES set a real
-        _end_mtc via _handle_fade_action -- used as-is.)"""
+        ActionCue body=0; aborted A/V setup; CueList; a FadeCue whose target
+        is off) and a stale _end_mtc left by a previous GO of this object. A
+        FadeCue's is set by run_actionCue on every node."""
         end_attr = getattr(cue, "_end_mtc", None)
         base_end_ms = end_attr.milliseconds_exact if end_attr is not None else start_ms
         if base_end_ms < start_ms:

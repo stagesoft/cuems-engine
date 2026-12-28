@@ -397,6 +397,23 @@ class TestAFadeInsideACueList:
         assert (result["reason"], sent) == ("Target is disabled", 0)
 
 
+def test_a_fade_reads_the_toggles_of_its_own_pass():
+    """A newer GO, heard on this node only, has written its pass on the fade
+    (a later cue of its layout) and not dispatched it yet: this thread still
+    counts the toggles its own GO had seen."""
+    ch = _new_ch()
+    t = _target(here=False)
+    f = _fade(t)
+    # Sent 200 ms before the fade: it does not count, unless a GO came after.
+    chain_pass.ui_toggle(t, False, START - 200, START - 200, 7)
+
+    def step_wait(cue, *a, **k):
+        _round(ch, f, START + 100, root=7)
+
+    ch._step_wait = step_wait
+    assert _run(ch, f).handover == LENGTH
+
+
 def test_a_newer_go_of_the_fade_keeps_its_own_end():
     """The old thread reaches its reveal after a newer GO took the cue: it
     must not clear the end the newer pass has set."""

@@ -25,6 +25,7 @@ from ..comms.NodesHub import ActionType, NodeOperation, OperationType
 from ..players.PlayerHandler import PLAYER_HANDLER
 from ..tools.MtcListener import MtcListener
 from . import chain_pass
+from .run_cue import current_pass
 
 # Actions supported by the engine runtime.
 # The XSD schema (script.xsd ActionType) also defines these not-yet-implemented
@@ -74,6 +75,10 @@ class CueOrchestrator(Protocol):
     def cancel_pending_descendants(self, cue: Cue) -> int: ...
 
     def cancel_start_locked(self, cue: Cue, kind: str) -> bool: ...
+
+    def fade_target_on(
+        self, fade: Cue, start_ms: float | None, mtc: MtcListener
+    ) -> bool: ...
 
 
 def _filter_matches(action_type: str, filter_key: frozenset[str]) -> bool:
@@ -401,9 +406,11 @@ def public_outcome(outcome: dict) -> dict:
 
 
 def _ready_action_target(action: str, target: Cue, ch: CueOrchestrator) -> dict | None:
-    """The target of a go_to or a fade must be enabled (1amfwm7jnqf, D34): no
+    """The target of a go_to must be enabled (1amfwm7jnqf, D34): no
     arm runs inside an action's step, so a slow or failing arm never holds
     the actions behind it. Returns a failure result dict, or None.
+
+    A fade asks fade_target_on instead (1amfwm7qc40).
 
     play / fade_in do not call this: they enter the target's chain whatever
     its flag (a disabled target passes silent with its waits, D28) and the
@@ -729,8 +736,8 @@ def _handle_fade_action(
     frozen_mtc_ms: float | None = None,
 ) -> dict:
     """
-    Execute a FadeCue: arm target if needed, dispatch FadeCommand, set
-    _end_mtc.
+    Execute a FadeCue: dispatch its FadeCommand. Its _start_mtc and _end_mtc
+    are run_actionCue's, the same on every node, done or not.
 
     action_cue is the FadeCue (curve_type, target_value, duration). target is
     the
@@ -740,14 +747,20 @@ def _handle_fade_action(
     runner
     by loop_fadeCue until _end_mtc.
     """
-    from cuemsutils.tools.CTimecode import CTimecode
-
     target_id = getattr(target, "id", None)
     motion_id = str(action_cue.id)
 
-    fail = _ready_action_target("fade_action", target, ch)
-    if fail is not None:
-        return fail
+    # Decided at the fade's start, with its hand-over (CueHandler). A CueList's
+    # child runs in its parent's pass and asks here.
+    ctx = current_pass()
+    if ctx is not None and ctx.owner is action_cue and ctx.fade_here is not None:
+        here = ctx.fade_here
+    else:
+        here = ch.fade_target_on(action_cue, frozen_mtc_ms, mtc)
+    if not here:
+        return ActionHandler._action_result(
+            "failed", "fade_action", target_id, "Target is disabled"
+        )
     if not getattr(target, "loaded", False):
         # D34: no arm in the action's step. A target that is not loaded is
         # not playing: there is nothing to fade.
@@ -816,16 +829,6 @@ def _handle_fade_action(
     # this, the next fade's start_value reads the pre-fade level.
     for entry in payloads:
         target._osc.record_value(entry["osc_path"], entry["end_value"])
-
-    # Set _start_mtc / _end_mtc on the FadeCue so loop_fadeCue has a real
-    # end-mtc to wait on. mtc.main_tc is the live MTC ticking forward.
-    framerate = mtc.main_tc.framerate
-    action_cue._start_mtc = CTimecode(
-        framerate=framerate, start_seconds=start_mtc_ms / 1000.0
-    )
-    action_cue._end_mtc = (
-        action_cue._start_mtc + action_cue.duration.return_in_other_framerate(framerate)
-    )
 
     Logger.info(
         f"FadeCue {motion_id}: dispatched {len(payloads)} start_fade(s) "
