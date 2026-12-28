@@ -892,7 +892,9 @@ class ControllerEngine(BaseEngine):
                 cue.enabled = enabled
                 self._broadcast_cue_enabled(cue_id, enabled)
         if why is not None:
-            Logger.info(f"Flag report for cue {cue_id} from {sender} not taken: {why}")
+            # Every ActionCue on every other node writes one of the first kind.
+            log = Logger.debug if sender != self._controller_uuid() else Logger.info
+            log(f"Flag report for cue {cue_id} from {sender} not taken: {why}")
         else:
             Logger.info(f"Cue {cue_id} enabled status updated from node: {enabled}")
 

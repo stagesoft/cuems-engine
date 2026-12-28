@@ -500,11 +500,12 @@ def test_a_report_that_is_not_taken(ctrl, why, beside, caplog):
     _load(ctrl, nodes=(OWN, "other"))
     beside = dict(beside)
     cue = beside.pop("cue", B)
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG):
         _report(ctrl, cue, False, **beside)
     assert ctrl.cue_enabled_status[B] is True and ctrl.script.find(B).enabled is True
     sender = beside.get("sender", OWN)
-    assert _lines(caplog, logging.INFO, "Flag report") == [
+    level = logging.INFO if sender == OWN else logging.DEBUG
+    assert _lines(caplog, level, "Flag report") == [
         f"Flag report for cue {cue} from {sender} not taken: {why}"
     ]
 

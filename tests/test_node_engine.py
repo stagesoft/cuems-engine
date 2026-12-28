@@ -172,7 +172,7 @@ class TestApplyCueEnabledSideEffects:
             # default would wrongly suppress the disarm-if-idle.
             ch.retake.return_value = None
             node._apply_cue_enabled_side_effects(cue, False)
-            ch.disarm.assert_called_once_with(cue, reason="disabled")
+            ch.disarm.assert_called_once_with(cue, reason="disabled", flagged=cue)
 
     def test_disable_playing_does_not_disarm(self):
         cue = _FakeCue(playing=True)
@@ -199,7 +199,7 @@ class TestApplyCueEnabledSideEffects:
             # default would wrongly suppress the disarm-if-idle.
             ch.retake.return_value = None
             node._apply_cue_enabled_side_effects(cue, False)
-            ch.disarm.assert_called_once_with(cue, reason="disabled")
+            ch.disarm.assert_called_once_with(cue, reason="disabled", flagged=cue)
 
     def test_disable_does_not_move_the_pointer(self):
         """D30 (S18): a toggle does not move the next-cue pointer. A cue
@@ -284,7 +284,7 @@ class TestArmWithEnabledGuard:
             ch.arm.side_effect = slow_arm
             ch.find_armed_cue.return_value = True
             node._arm_with_enabled_guard(cue, project_gen=1)
-            ch.disarm.assert_called_once_with(cue, reason="disabled")
+            ch.disarm.assert_called_once_with(cue, reason="disabled", flagged=cue)
 
     def test_generation_change_mid_arm_disarms_nothing(self):
         """Replaces test_generation_change_mid_arm_disarms (869f9wqpn). A

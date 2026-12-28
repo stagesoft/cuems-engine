@@ -57,8 +57,8 @@ or `disable` action placed just before the stop cue counts for the next run.
 Copies from the other nodes are dropped at INFO (`not part of the current run`,
 or `waiting 0.5 s for this box's own node engine` when one comes first); that is
 expected. A WARNING `no stop_project of this box's own node engine was handled`
-means that node engine is stopped or very late: the show was ended by another
-node's report. A WARNING `no STOP received from the controller in 3 s` means
+means that node engine is stopped, very late, or did not run the stop cue: the
+show was ended by another node's report. A WARNING `no STOP received from the controller in 3 s` means
 the controller never acted; the show keeps running, exactly as before.
 
 Notes for integrators:

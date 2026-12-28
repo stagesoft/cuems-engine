@@ -1284,8 +1284,10 @@ class CueHandler:
 
         # Disarm disabled-but-loaded cues outside lock (disarm acquires lock)
         if needs_disarm:
-            self.disarm(cue, reason="disabled")
-            return False
+            if self.disarm(cue, reason="disabled", flagged=cue):
+                return False
+            # Enabled meanwhile: it is armed, as asked.
+            return bool(getattr(cue, "loaded", False)) and chain_pass.cue_enabled(cue)
 
         if claim is None:
             return not needs_disarm
@@ -1526,7 +1528,9 @@ class CueHandler:
                 f"({reason}): {e}"
             )
 
-    def disarm(self, cue: Cue, reason: str = "unspecified") -> bool:
+    def disarm(
+        self, cue: Cue, reason: str = "unspecified", flagged: Cue | None = None
+    ) -> bool:
         """Disarms a cue: unpublishes it and releases its player and layers.
 
         ``reason`` names why (``cue_end``, ``stop_action``, ``disabled``,
@@ -1544,9 +1548,20 @@ class CueHandler:
         _ARM_WAIT_TIMEOUT_S (the cue then stays armed, with a WARNING). See
         _release_cue (1amfwm7mn29). Inside disarm_all's loop it takes over a
         claim that never frees instead (see _release_cue's take_over).
+
+        ``flagged``: the disarm is because this cue is disabled (``cue``, or
+        the CueList ``cue`` is in). Its flag is read again in the lock section
+        that unpublishes ``cue``: enabled by now, nothing is done (False).
+        Whoever enables a cue writes the flag first and then looks, under this
+        lock, whether the cue is armed: so either this sees the new flag, or
+        that look finds the cue unarmed and arms it (1amfwm7k6dv).
         """
         take_over = bool(getattr(self._teardown_local(), "active", False))
-        return self._release_cue(cue, reason, take_over=take_over)
+        if flagged is None:
+            return self._release_cue(cue, reason, take_over=take_over)
+        return self._release_cue(
+            cue, reason, guard=lambda: not chain_pass.cue_enabled(flagged)
+        )
 
     # Disarm reasons after which a member of the restore set is armed again
     # in the background (1amfwm7mn29, D2): the two that disarm while the

@@ -346,80 +346,26 @@ def test_an_action_of_a_script_the_node_let_go_of_reports_nothing():
         assert _flag(node) is True
 
 
-def _written_while_disarming(node, enabled_again=True):
-    """The recorder's disarm: the cue is not armed any more and, before it
-    returns, someone else has enabled the cue."""
-    target = node.engine.script.find(B)
-
-    def disarm(cue, reason=None):
-        node.events.append(("disarm", cue.name))
-        node.handler.find_armed_cue.return_value = False
-        if enabled_again:
-            target.enabled = True
-        return True
-
-    node.handler.disarm.side_effect = disarm
-
-
-def _disarms_and_arms(node):
-    return [e for e in node.events if e[0] in ("disarm", "arm")]
-
-
-def test_a_disarm_that_comes_after_the_cue_was_enabled_again_arms_it():
-    """The second look: a toggle of the same run wrote the flag between this
-    ActionCue's look at it and its disarm, and found the cue still armed."""
-    with kit.node(scripts={"show": _show()}) as node:
-        _receive(node, _load())
-        outcome = _action(node, "disable")
-        del node.events[:]
-        _written_while_disarming(node)
-        with node.log() as log:
-            _sink(node, outcome)
-            assert kit.until(lambda: ("arm", "B") in node.events)
-        assert _disarms_and_arms(node) == [("disarm", "B"), ("arm", "B")]
-        assert [x for x in log.lines("info") if "armed again" in x] == [
-            f"Cue {B}: enabled again while this was disarming it; armed again"
-        ]
-        node.handler.retake.assert_called_once()  # the disable's own
-
-
-@pytest.mark.parametrize("why", ["still disabled", "the disarm was refused"])
-def test_a_disarm_is_followed_by_no_arm_when(why):
-    with kit.node(scripts={"show": _show()}) as node:
-        _receive(node, _load())
-        outcome = _action(node, "disable")
-        del node.events[:]
-        _written_while_disarming(node, enabled_again=False)
-        if why == "the disarm was refused":  # its run was ended by a STOP
-
-            def refused(cue, reason=None):
-                node.engine.script.find(B).enabled = True
-                return False
-
-            node.handler.disarm.side_effect = refused
-        with patch.object(node.engine, "_arm_enabled_cue") as arm:
-            _sink(node, outcome)
-        node.handler.disarm.assert_called_once()
-        arm.assert_not_called()
-
-
-def test_the_second_look_at_a_cuelist_arms_its_first_enabled_child():
-    """The list's flag was written, the child's was not: the look is at the
-    list's, the arm is the child's."""
+def test_a_disable_disarms_by_the_flag_that_was_written():
+    """disarm() reads that flag again in its hold: the cue's own, or the
+    CueList's when its first enabled child is the one disarmed."""
 
     def make():
-        child_off = kit.cue("D", enabled=False)
-        inner = kit.cuelist("B", [child_off, kit.cue("E"), kit.cue("F")])
-        return kit.Script(kit.cue("A"), inner, name="show")
+        off = kit.cue("D", enabled=False)
+        inner = kit.cuelist("L", [kit.cuelist("M", [off, kit.cue("E")])])
+        return kit.Script(kit.cue("A"), kit.cue("B"), inner, name="show")
 
     with kit.node(scripts={"show": make}) as node:
         _receive(node, _load())
-        outcome = _action(node, "disable")
-        del node.events[:]
-        _written_while_disarming(node)
-        _sink(node, outcome)
-        assert kit.until(lambda: ("arm", "E") in node.events)
-        assert _disarms_and_arms(node) == [("disarm", "E"), ("arm", "E")]
+        find = node.engine.script.find
+        for name, player in (("B", "B"), ("L", "E")):
+            node.handler.disarm.reset_mock()
+            _sink(node, _action(node, "disable", name))
+            node.handler.disarm.assert_called_once_with(
+                find(kit.cue_id(player)),
+                reason="disabled",
+                flagged=find(kit.cue_id(name)),
+            )
 
 
 def test_an_action_whose_flag_was_written_again_arms_and_disarms_nothing():
@@ -449,7 +395,7 @@ def _stop(flags=None, token="T1", standby="A", **beside):
     )
 
 
-def test_a_stops_flags_are_written_before_the_re_arm():
+def test_a_stops_flags_are_written_between_the_end_of_the_passes_and_the_re_arm():
     """The re-arm walks the script by them: B, off on this node only, is
     armed; C, on here only, is not."""
 
@@ -464,6 +410,12 @@ def test_a_stops_flags_are_written_before_the_re_arm():
         _sink(node, _action(node, "disable", "B"))
         ready = node.engine.ready_script
 
+        def stopping():
+            # Until here an ActionCue of the run can still write.
+            seen.append((_flag(node, "B"), _flag(node, "C")))
+
+        node.handler.stop_all_cues.side_effect = stopping
+
         def noting(*args, **kwargs):
             seen.append((_flag(node, "B"), _flag(node, "C")))
             return ready(*args, **kwargs)
@@ -471,7 +423,7 @@ def test_a_stops_flags_are_written_before_the_re_arm():
         c = kit.cue_id("C")
         with patch.object(node.engine, "ready_script", noting), node.log() as log:
             _receive(node, _stop({B: [1, True], c: [1, False]}))
-        assert seen == [(True, False)]
+        assert seen == [(False, True), (True, False)]
         assert node.engine._flag_home.n == {B: 1, c: 1}
         assert [x for x in log.lines("info") if x.startswith("STOP: cue")] == [
             f"STOP: cue {B} set to True, as the controller has it",

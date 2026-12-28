@@ -2060,8 +2060,8 @@ class NodeEngine(BaseEngine):
             and CUE_HANDLER.find_armed_cue(cue)
             and not getattr(cue, "_playing", False)
         ):
-            CUE_HANDLER.disarm(cue, reason="disabled")
-            Logger.info(f"Disarmed cue {cue.id} — disabled during async arm")
+            if CUE_HANDLER.disarm(cue, reason="disabled", flagged=cue):
+                Logger.info(f"Disarmed cue {cue.id} — disabled during async arm")
             return
 
     def _action_result_sink(self, outcome: dict):
@@ -2546,7 +2546,12 @@ class NodeEngine(BaseEngine):
         Logger.info(f'Cue {cue_id} set to {"enabled" if enabled else "disabled"}')
 
     def _apply_cue_enabled_side_effects(
-        self, cue, enabled: bool, gen: int = None, arm_epoch: int = None
+        self,
+        cue,
+        enabled: bool,
+        gen: int = None,
+        arm_epoch: int = None,
+        flagged=None,
     ):
         """React to a cue's flag (Design §3): enabled, the async arm and the
         retake at the enable (D33); disabled, the retake, else disarm if
@@ -2565,98 +2570,38 @@ class NodeEngine(BaseEngine):
         captured them before it checked that the cue's script is still held
         (_action_result_sink); captured here otherwise.
 
-        The second look (1amfwm7k6dv): the caller read the flag in a hold it
-        has let go of, so a disarm made here may come after a toggle or
-        another ActionCue of the same run enabled the cue and armed it, or
-        found it armed and armed nothing. After a disarm the flag of ``cue``
-        is read again -- of the cue the caller gave, whose flag was written:
-        for a CueList the disarm was its first enabled child's, whose own
-        flag did not change -- and, if it says enabled, what was disarmed is
-        armed again. The disarm is over by then: either this look sees the
-        new flag, or whoever writes it next arms after the disarm. Only the
-        arm: the retake and the journal line of that enable are its writer's.
-        The check and the disarm cannot be one hold of the flag lock instead:
-        the disarm takes CueHandler's lock, and retire_records and
-        stop_all_cues take that one first and the flag lock inside it.
-
-        A STOP needs no second look: an ActionCue's thread whose run it ended
-        disarms nothing (CueHandler.run_over_locked, 1amfwm7pwmh), and a
-        toggle's turn and the STOP share the command thread. If it comes
-        between the disarm and this arm, the arm's epoch is the ended run's
-        and it is refused; the STOP's own re-arm, later, has the last flag.
+        ``flagged``: the cue whose flag was written, when it is not ``cue``
+        (a CueList, whose first enabled child this acts on). The caller read
+        that flag in a hold it has let go of; disarm() reads it again in the
+        hold in which it unpublishes the cue, so a cue that a toggle, another
+        ActionCue or a STOP has enabled meanwhile stays armed.
         """
-        if not self._cue_enabled_side_effects(cue, enabled, gen, arm_epoch):
-            return
-        gen = self._project_generation
-        arm_epoch = CUE_HANDLER.arm_epoch()
-        with chain_pass._FLAG_LOCK:
-            again = chain_pass.held(cue) and chain_pass.cue_enabled(cue)
-        if again:
-            Logger.info(
-                f"Cue {cue.id}: enabled again while this was disarming it; "
-                "armed again"
-            )
-            self._arm_enabled_cue(cue, gen, arm_epoch)
-
-    def _arm_enabled_cue(self, cue, gen: int = None, arm_epoch: int = None):
-        """Arm an enabled cue that is not armed, in a daemon thread (arm() is
-        slow: media loading, process spawning). A CueList has no player of
-        its own: its first enabled child, unless a pass holds the list
-        (run_cueList decides then)."""
-        if isinstance(cue, CueList):
-            if getattr(cue, "_pass", None) is not None and getattr(
-                cue, "_playing", False
-            ):
-                return
-            cue = next(
-                (c for c in getattr(cue, "contents", None) or [] if c.enabled), None
-            )
-            if cue is None:
-                return
-            if isinstance(cue, CueList):
-                self._arm_enabled_cue(cue, gen, arm_epoch)
-                return
-        if cue._local and not CUE_HANDLER.find_armed_cue(cue):
-            if gen is None:
-                gen = self._project_generation
-            # Captured by the spawner -- the command thread, or an
-            # ActionCue's own thread (_action_result_sink) -- not by the
-            # ReArm thread when it gets to run.
-            if arm_epoch is None:
-                arm_epoch = CUE_HANDLER.arm_epoch()
-            threading.Thread(
-                target=self._arm_with_enabled_guard,
-                args=(cue, gen, arm_epoch),
-                daemon=True,
-                name=f"ReArm:{cue.id}",
-            ).start()
-            Logger.info(f"Re-arming enabled cue {cue.id} (async)")
-
-    def _cue_enabled_side_effects(
-        self, cue, enabled: bool, gen: int = None, arm_epoch: int = None
-    ) -> bool:
-        """_apply_cue_enabled_side_effects without its second look. True
-        when it disarmed a cue."""
         mtc = getattr(self, "mtc_listener", None)
         held = getattr(cue, "_pass", None) is not None and getattr(
             cue, "_playing", False
         )
         if isinstance(cue, CueList):
             if held:
-                return False
+                return
             # A CueList has no player of its own: react on its first enabled
             # child, mirroring run_cueList's first-enabled-child walk.
             child = next(
                 (c for c in getattr(cue, "contents", None) or [] if c.enabled), None
             )
             if child is not None:
-                return self._cue_enabled_side_effects(child, enabled, gen, arm_epoch)
-            return False
+                self._apply_cue_enabled_side_effects(
+                    child,
+                    enabled,
+                    gen=gen,
+                    arm_epoch=arm_epoch,
+                    flagged=flagged or cue,
+                )
+            return
         if held and CueHandler._runs_everywhere(cue):
             CUE_HANDLER.log_toggle(cue, enabled, None)
             if mtc is not None and getattr(cue, "action_type", None) == "stop_project":
                 CUE_HANDLER.stop_project_toggled(cue, mtc)
-            return False
+            return
 
         if not enabled:
             if (
@@ -2665,7 +2610,7 @@ class NodeEngine(BaseEngine):
             ):
                 # A CueList's child, set up and not committed: silent in its
                 # parent's pass (S89).
-                return False
+                return
             taken = CUE_HANDLER.retake(cue, mtc) if mtc is not None else None
             if held:
                 CUE_HANDLER.log_toggle(cue, False, taken)
@@ -2677,13 +2622,26 @@ class NodeEngine(BaseEngine):
                 and CUE_HANDLER.find_armed_cue(cue)
                 and not getattr(cue, "_playing", False)
             ):
-                if CUE_HANDLER.disarm(cue, reason="disabled"):
+                if CUE_HANDLER.disarm(cue, reason="disabled", flagged=flagged or cue):
                     Logger.info(f"Disarmed disabled cue {cue.id}")
-                    return True
         else:
             # Re-arm in a daemon thread to avoid blocking the caller
             # (arm() is slow — media loading, process spawning).
-            self._arm_enabled_cue(cue, gen, arm_epoch)
+            if cue._local and not CUE_HANDLER.find_armed_cue(cue):
+                if gen is None:
+                    gen = self._project_generation
+                # Captured by the spawner -- the command thread, or an
+                # ActionCue's own thread (_action_result_sink) -- not by the
+                # ReArm thread when it gets to run.
+                if arm_epoch is None:
+                    arm_epoch = CUE_HANDLER.arm_epoch()
+                threading.Thread(
+                    target=self._arm_with_enabled_guard,
+                    args=(cue, gen, arm_epoch),
+                    daemon=True,
+                    name=f"ReArm:{cue.id}",
+                ).start()
+                Logger.info(f"Re-arming enabled cue {cue.id} (async)")
             # D33: the retake at the enable, not at the end of the arm: the
             # thread it starts waits for the arm in flight and plays late if
             # the arm ends after its start.
@@ -2691,7 +2649,6 @@ class NodeEngine(BaseEngine):
                 taken = CUE_HANDLER.retake(cue, mtc)
                 if held:
                     CUE_HANDLER.log_toggle(cue, True, taken)
-        return False
 
     #########################
     # Script logic
