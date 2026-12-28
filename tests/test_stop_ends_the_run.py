@@ -38,13 +38,14 @@ import pytest
 from cuemsutils.cues import ActionCue, AudioCue, CueList, DmxCue, VideoCue
 from cuemsutils.cues.FadeCue import FadeCue
 from cuemsutils.tools.CTimecode import CTimecode
+from cuemsutils.tools.media_sidecars import Period
 
 import cuemsengine.cues.ActionHandler  # noqa: F401
 import cuemsengine.cues.CueHandler  # noqa: F401
 import cuemsengine.cues.loop_cue  # noqa: F401
 import cuemsengine.cues.run_cue  # noqa: F401
 import cuemsengine.NodeEngine  # noqa: F401
-from cuemsengine.cues import chain_pass
+from cuemsengine.cues import chain_pass, loop_mode
 from tests.test_dispatch_reorder import _FakeMtc
 
 # The package exports functions under the names of these modules.
@@ -56,6 +57,20 @@ NE = sys.modules["cuemsengine.NodeEngine"]
 
 CUES_DIR = os.path.dirname(CH.__file__) + os.sep
 START = 10_000.0
+#: A pass of 200 ms its player wraps by itself.
+LOOP = Period(
+    num=8820,
+    den=44100,
+    rate=44100,
+    real_frames=5,
+    fps="25/1",
+    rule="",
+    frames_rule="",
+    vfr=False,
+    size=0,
+    mtime=0,
+    ffprobe="",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -89,6 +104,9 @@ class _Null:
     def get_value_if_set(self, path):
         return 1.0
 
+    def get_node(self, path):
+        return SimpleNamespace(parameter=SimpleNamespace(value=0))
+
 
 def _tc(ms):
     return CTimecode(start_seconds=ms / 1000)
@@ -117,7 +135,7 @@ def _cue(name, cls=AudioCue, pre=40, post=0, post_go="pause", target=None, **kw)
     c.enabled = kw.pop("enabled", True)
     c.prewait, c.postwait = _tc(pre), _tc(post)
     if cls in (AudioCue, VideoCue):
-        c._layer_ids = []
+        c._layer_ids = ["layer"] if cls is VideoCue else []
         c.loop = kw.pop("loop", 1)
         c.media = {
             "file_name": "x",
@@ -125,7 +143,7 @@ def _cue(name, cls=AudioCue, pre=40, post=0, post_go="pause", target=None, **kw)
             "duration": kw.pop("body", "00:00:00.200"),
             "regions": [],
         }
-        c._loop_period = None
+        c._loop_period = kw.pop("period", None)
     c._target_object = target
     c._local = kw.pop("local", True)
     c._stop_requested = c._revealed = c._playing = False
@@ -137,6 +155,8 @@ def _cue(name, cls=AudioCue, pre=40, post=0, post_go="pause", target=None, **kw)
         c.loaded = False
     c._several = kw.pop("several", False)
     c._raises = kw.pop("raises", False)
+    c._by_itself = kw.pop("by_itself", False)
+    c._switched_on = kw.pop("switched_on", False)
     c._endless = kw.pop("_endless", False)
     for k, v in kw.items():
         setattr(c, k, v)
@@ -189,6 +209,7 @@ class _Stage:
         ch._disarm_epoch = ch._chain_epoch = ch._last_stop_chain_epoch = 0
         ch.communications_thread = comms = _Null()
         comms.remove_cue = lambda i, **k: self.note("finished", i)
+        comms.add_cue = lambda i, *a, **k: self.note("lit", i)
         ch._follow = relay = _Null()
         relay.stop_pending, relay.run_seq = False, 1
         relay.pending_instants = lambda: []
@@ -247,10 +268,20 @@ class _Stage:
 
         def sleep(seconds):
             self.mtc.advance(seconds)
+            on = watched._switched_on and self.stopped_at is None
+            if on and self.mtc.now >= START + 100:
+                # In time for its start, too late for its setup.
+                watched._switched_on = False
+                trace = sys.gettrace()  # not the cue's thread's doing
+                sys.settrace(None)
+                chain_pass.ui_toggle(watched, True, START - 10, self.mtc.now, 1)
+                sys.settrace(trace)
             if watched._endless and self.mtc.now > START + 600:
                 watched._stop_requested = True  # a pause ends an endless one
 
         player = AH.PLAYER_HANDLER
+        gate = _Null()
+        gate.commit_follow = lambda *a: True
         self.patches = [
             patch.object(CH, "sleep", sleep),
             patch.object(LC, "sleep", sleep),
@@ -262,11 +293,19 @@ class _Stage:
             patch.object(player, "get_gradient_client", lambda: gradient),
             patch.object(player, "live_audio_players", lambda: []),
             patch.object(
-                player, "audio_player", lambda c: SimpleNamespace(caps=frozenset())
+                player,
+                "audio_player",
+                lambda c: SimpleNamespace(
+                    caps=(loop_mode.CAPS_NEEDED if c._loop_period else frozenset())
+                    | ({loop_mode.CAPS_SELFGATE} if c._by_itself else set()),
+                    loop_ack=SimpleNamespace(mode="wrap", ver=1),
+                ),
             ),
+            patch.object(player, "_video_caps", frozenset({loop_mode.VC_LOOP_PERIOD})),
             patch.object(player, "get_audio_mixer", lambda *a: None),
             patch.object(RC, "_audio_ports_ok_at_go", self.ports_ok),
             patch.object(LC, "START_GATE", _Null()),
+            patch.object(CH, "START_GATE", gate),
             patch.object(AH.ACTION_HANDLER, "_cue_handler", ch),
             patch.object(AH.ACTION_HANDLER, "_result_sink", node._action_result_sink),
             patch.object(NE, "CUE_HANDLER", ch),
@@ -453,6 +492,7 @@ def _tracer(stage, on_line, only=None):
 
 # A message to the controller decided before the STOP and sent after it.
 MESSAGES = {
+    "_light",
     "_report_finished",
     "_end_illumination",
     "cancel_pending_descendants",
@@ -488,7 +528,7 @@ def _after_a_stop_at_every_line(build, go_again):
         effects = [
             e
             for e in stage.effects
-            if not (e[0] == "finished" and MESSAGES & {f for f, _ in point})
+            if not (e[0] in ("finished", "lit") and MESSAGES & {f for f, _ in point})
             # It names the run it ends: the controller drops it.
             and e[0] != "stop_project of run 1" and e[0] not in HARMLESS_WRITES
             # Begun before the STOP: a release the new arm waits for, or an arm
@@ -549,6 +589,13 @@ SCENARIOS = {
     "audio, three passes": lambda: _follow(_cue("A", loop=3)),
     "audio, Auto continue": _chain,
     "video, postwait": lambda: _follow(_cue("A", VideoCue, post=60)),
+    "audio that starts by itself": lambda: _follow(
+        _cue("A", loop=3, period=LOOP, by_itself=True)
+    ),
+    "audio, wrapped by its player": lambda: _follow(_cue("A", loop=3, period=LOOP)),
+    "video, wrapped by the compositor": lambda: _follow(
+        _cue("A", VideoCue, loop=3, period=LOOP)
+    ),
     "video, three passes": lambda: _follow(_cue("A", VideoCue, loop=3)),
     "endless, failed arm": lambda: _follow(
         _cue("A", fails=True, loop=0, _endless=True)
@@ -562,6 +609,12 @@ SCENARIOS = {
     "a setup that raises": lambda: _follow(_cue("A", raises=True)),
     "two owners": lambda: _follow(_cue("A", several=True)),
     "two owners, failed arm": lambda: _follow(_cue("A", several=True, fails=True)),
+    "two owners, on after its setup": lambda: _follow(
+        _cue("A", pre=1000, several=True, enabled=False, switched_on=True)
+    ),
+    "DMX, on after its scene was due": lambda: _follow(
+        _dmx("A", pre=1000, enabled=False, switched_on=True)
+    ),
     "two owners, off": lambda: _follow(_cue("A", several=True, enabled=False)),
     "into another box's cue": lambda: _Stage(
         *(lambda n: (_cue("A", post_go="go_at_end", target=n), n))(
@@ -615,6 +668,8 @@ class TestTheStageItself:
             ("disabled", ("start", "N")),
             ("failed arm", ("start", "N")),
             ("two owners", ("announce", "A")),
+            ("two owners, on after its setup", ("armed", "A")),
+            ("two owners, on after its setup", ("announce", "A")),
             ("a setup that raises", ("finished", "A")),
             ("play", ("start", "T")),
             ("stop", ("released", "T")),
@@ -624,6 +679,18 @@ class TestTheStageItself:
     )
     def test_it_acts(self, name, expected):
         assert expected in SCENARIOS[name]().run().effects
+
+    @pytest.mark.parametrize(
+        "name, mark",
+        (
+            ("audio", "_reveal_ready"),
+            ("audio, wrapped by its player", "_player_wraps"),
+            ("audio that starts by itself", "_follow_committed"),
+            ("video, wrapped by the compositor", "_video_wrap"),
+        ),
+    )
+    def test_its_player_is_set_up(self, name, mark):
+        assert getattr(SCENARIOS[name]().run().watched, mark) is True
 
     def test_a_fade_goes_out(self):
         assert any(e[0] == "fade" for e in _fades().run().effects)

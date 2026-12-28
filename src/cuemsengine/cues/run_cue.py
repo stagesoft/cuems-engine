@@ -454,9 +454,10 @@ def _audio_ports_ok_at_go(cue, selfgate: bool = False) -> bool:
                 f"Audio cue {cue.id}: its wiring check at arm did not succeed; "
                 "checking and repairing it at GO"
             )
-            cue._wiring_ok = _timed_wiring_check(
-                cue, mixer, player_name, selected_outputs, "GO"
-            )
+            ok = _timed_wiring_check(cue, mixer, player_name, selected_outputs, "GO")
+            with still_own(cue) as own:
+                if own:
+                    cue._wiring_ok = ok
     except Exception as e:
         Logger.warning(f"Could not validate/connect player to mixer: {e}")
     return True
@@ -964,6 +965,13 @@ def reveal_videoCue(cue: VideoCue, mtc, frozen_mtc_ms: float = None):
     Logger.info(f"Video cue {cue.id} revealed: {len(layer_ids)} layer(s) visible")
 
 
+def _start_ack_clock(cue) -> None:
+    """The 1 s in which the player must say it wraps (loop_mode)."""
+    with still_own(cue) as own:
+        if own:
+            cue._wrap_reveal_t = monotonic()
+
+
 @reveal_cue.register
 def reveal_audioCue(cue: AudioCue, mtc, frozen_mtc_ms: float = None):
     if getattr(cue, "_osc", None) is None:
@@ -993,7 +1001,7 @@ def reveal_audioCue(cue: AudioCue, mtc, frozen_mtc_ms: float = None):
                 )
             except Exception as e:
                 Logger.warning(f"reveal_audioCue: /loop failed: {e}")
-            cue._wrap_reveal_t = monotonic()
+            _start_ack_clock(cue)
         Logger.info(
             f"Audio cue {cue.id} revealed: started by itself (follow committed)"
         )
@@ -1013,7 +1021,7 @@ def reveal_audioCue(cue: AudioCue, mtc, frozen_mtc_ms: float = None):
             )
         except Exception as e:
             Logger.warning(f"reveal_audioCue: /loop failed: {e}")
-        cue._wrap_reveal_t = monotonic()
+        _start_ack_clock(cue)
     try:
         player = PLAYER_HANDLER.audio_player(cue)
         if loop_mode.player_selfgate(player):

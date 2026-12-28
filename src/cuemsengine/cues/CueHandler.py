@@ -902,7 +902,10 @@ class CueHandler:
                 if getattr(cue, "_setup_skipped", False):
                     # Off on this node when its setup was due, on for every
                     # owner now: armed and set up now, late if it must.
-                    cue._setup_skipped = False
+                    with self.still_own(cue) as own:
+                        if not own:
+                            return "stopped", None
+                        cue._setup_skipped = False
                     if not getattr(cue, "loaded", False):
                         self.arm(cue, init=True)
                     pending["setup"] = due
@@ -914,12 +917,7 @@ class CueHandler:
                 # the start of its prewait — NOT at dispatch: each cue lights
                 # at its own place in the pass's layout (1amfwm7jnqf) and
                 # stays lit for prewait + max(body, postwait).
-                try:
-                    self.communications_thread.add_cue(
-                        cue.id, str(start_ms), timeout=0.1
-                    )
-                except Exception:
-                    pass
+                self._light(cue, start_ms)
             elif name == "setup":
                 # Park until the held setup is actually needed. Unrolling the
                 # chain at the trigger would otherwise run every cue's run_cue
@@ -3446,8 +3444,9 @@ class CueHandler:
                 self._set_end(cue, None)
                 self._log_silent(cue, mtc)
                 if isinstance(cue, DmxCue):
-                    with self._lock:
-                        self._dmx_scene_out_locked(cue, start_ms, "silenced")
+                    with self.still_own(cue) as own:
+                        if own:
+                            self._dmx_scene_out_locked(cue, start_ms, "silenced")
                 gate = "silent"
             elif plays and getattr(cue, "_scene_withheld", False):
                 # Enabled since its scene was due: the scene goes late, now.
@@ -3886,6 +3885,17 @@ class CueHandler:
         if child is not None and getattr(child, "_local", False):
             return child
         return None
+
+    def _light(self, cue: Cue, start_ms: float) -> None:
+        """Tell the controller the cue is lit, unless its run is over. The
+        same known limit as _report_finished."""
+        with self.still_own(cue) as own:
+            if not own:
+                return
+        try:
+            self.communications_thread.add_cue(cue.id, str(start_ms), timeout=0.1)
+        except Exception:
+            pass
 
     def _report_finished(self, cue: Cue) -> None:
         """Tell the controller the cue has finished, unless its run is over.

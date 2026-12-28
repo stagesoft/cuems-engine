@@ -189,7 +189,10 @@ def loop_audioCue(cue: AudioCue, mtc: MtcListener, on_last_loop=None):
                     Logger.info(f"Audio loop {cue.id} superseded by a newer GO (inner)")
                     return
                 if loop_mode.wrap_active(cue):
-                    loop_mode.check_wrap_ack(cue, PLAYER_HANDLER.audio_player(cue))
+                    player = PLAYER_HANDLER.audio_player(cue)
+                    with still_own(cue) as own:
+                        if own:
+                            loop_mode.check_wrap_ack(cue, player)
                 sleep(0.02)
 
             Logger.info(
