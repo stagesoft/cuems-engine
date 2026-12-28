@@ -347,6 +347,26 @@ class TestADisarmBecauseItIsDisabled:
             assert ch.arm(b) is True
             assert b.loaded and ch.find_armed_cue(b)
 
+    def test_that_arm_says_no_to_a_run_a_stop_has_ended(self):
+        """The cue is armed, but by the STOP: the asker's epoch is over."""
+        players = Players()
+        ch = _handler()
+        b = _cue("B", post_go="pause")
+        with _Ctx(_patches(players)):
+            _load(ch, _list(_cue("A"), b))
+            b.enabled = False
+            real = ch.disarm
+
+            def disarm(cue, **kwargs):
+                b.enabled = True
+                with ch._lock:
+                    ch._disarm_epoch += 1
+                return real(cue, **kwargs)
+
+            ch.disarm = disarm
+            assert ch.arm(b) is False
+            assert b.loaded and ch.find_armed_cue(b)
+
 
 # --------------------------------------------------------------------------
 # c, j: a STOP or a load moves the epoch; nothing is armed for the old one

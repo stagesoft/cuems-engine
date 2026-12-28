@@ -1286,8 +1286,14 @@ class CueHandler:
         if needs_disarm:
             if self.disarm(cue, reason="disabled", flagged=cue):
                 return False
-            # Enabled meanwhile: it is armed, as asked.
-            return bool(getattr(cue, "loaded", False)) and chain_pass.cue_enabled(cue)
+            # Enabled meanwhile: it is armed, as asked. Not for a caller whose
+            # run a STOP has ended: that arm belongs to the STOP.
+            with self._lock:
+                return (
+                    epoch == self._disarm_epoch
+                    and bool(getattr(cue, "loaded", False))
+                    and chain_pass.cue_enabled(cue)
+                )
 
         if claim is None:
             return not needs_disarm
