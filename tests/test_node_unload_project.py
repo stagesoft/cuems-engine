@@ -63,7 +63,6 @@ def _teardown_patches(ne):
         "disarm": patch.object(CUE_HANDLER, "disarm_all"),
         "ready_script": patch.object(ne, "ready_script"),
         "armed_ready": patch.object(ne, "_notify_armed_ready"),
-        "nextcue": patch.object(ne, "_broadcast_nextcue"),
         "rm_lock": patch.object(ne, "remove_show_lock_file"),
     }
 
@@ -103,7 +102,6 @@ def test_unload_forgets_the_project():
     assert ne.next_cue_pointer is None
     assert ne.get_status("load") == ""
     m["rm_lock"].assert_called_once()
-    m["nextcue"].assert_called_once()
 
 
 def test_unload_aborts_in_flight_arm_threads():
@@ -144,7 +142,7 @@ def test_receive_hook_ends_the_run(command):
     relay = SimpleNamespace(end_run=MagicMock(), begin_run=MagicMock())
     ne._follow_relay = relay
     with patch.object(ne, "_cancel_stop_project_watchdog") as wd:
-        assert ne._on_command_received(command, "") is False
+        assert ne._on_command_received(command, "") is not True
     relay.end_run.assert_called_once_with(command)
     wd.assert_called_once()
 

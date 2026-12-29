@@ -995,7 +995,7 @@ class TestReGoOfARevealedCue:
                 cancelled.append(now)
                 # A stop action's path (a toggle no longer cancels a
                 # committed cue, D31 c): flags + cancel_start_locked.
-                assert AH._flag_stop(ch, cue, "stop") is True
+                assert AH._flag_stop(ch, cue, "stop")
 
         ch.go_threaded = CueHandler.go_threaded.__get__(ch)
         events = {"reveal": []}

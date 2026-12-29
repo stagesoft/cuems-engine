@@ -6,7 +6,7 @@
 import inspect
 from logging import DEBUG, INFO
 from time import sleep
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -498,7 +498,11 @@ class TestSharedTeardownRearmHelpers:
         ):
             node_engine.load_project("empty_test")
 
-        mock_gradient.assert_called_once_with("project load")
+        # Before the cues end, and again once they have (1amfwm7pwmh).
+        assert mock_gradient.call_args_list == [
+            call("project load"),
+            call("project load, cues ended"),
+        ]
         mock_dmx.assert_called_once_with()
         mock_notify.assert_called_once_with("arming after load")
         engine_cleanup(node_engine)
@@ -522,7 +526,7 @@ class TestSharedTeardownRearmHelpers:
         ):
             node_engine.stop_playback()
 
-        mock_gradient.assert_called_once_with("stop")
+        assert mock_gradient.call_args_list == [call("stop"), call("stop, cues ended")]
         mock_dmx.assert_called_once_with()
         mock_notify.assert_called_once_with("re-arm")
         engine_cleanup(node_engine)

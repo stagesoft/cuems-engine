@@ -1,3 +1,33 @@
+cuems-engine (0.1.0rc6-16) bookworm; urgency=medium
+
+  * Merge rc_1 into debian/bookworm (0.1.0rc6-16, PRs #76, #79, #80, #81, #83
+    and #82).
+  * UPGRADE NOTE: update the controller and all its nodes together. A node on
+    an older engine ignores the cue named in the GO and the flags in the STOP,
+    and may lose commands that now arrive close together (1amfwm7k6dv).
+  * UPGRADE NOTE: look for a FadeCue with Auto follow whose postwait was set
+    by hand to make up for the early hand-over. The next cue now starts at the
+    end of the fade plus that postwait, on every node (1amfwm7qc40).
+  * The controller decides which cue a GO starts, and every GO names it. A GO
+    could start different cues on two nodes (1amfwm7k6dv).
+  * A STOP and a load carry the controller's enabled flags, so every node
+    begins the next run with the same cues enabled (1amfwm7k6dv).
+  * Messages between the controller and the nodes are no longer lost when many
+    actions happen at one instant (1amfwm7py01).
+  * A FadeCue with Auto follow hands over at its end on every node. Up to now
+    only the node of the fade's target waited for it (1amfwm7qc40). A cue
+    disabled while it plays can still be faded (1amfwm7qcam).
+  * A STOP or a load ends every cue of the run, armed or not. A disabled cue
+    that was waiting could start the next one by itself in the following run.
+    A cue with repeats whose arm failed hands over after all its passes
+    (1amfwm7pwmh).
+  * A stop action ends only the run it found: a stop and a play of one cue at
+    the same instant play it from its beginning (it stayed silent), and a
+    stop or pause of another node's cue works every time, not only the first.
+    A play 0.1 to 0.6 s after the stop still comes late (1amfwm7qc43).
+
+ -- Ion Reguera <ion@stagelab.coop>  Tue, 29 Dec 2026 17:11:48 +0100
+
 cuems-engine (0.1.0rc6-15) bookworm; urgency=medium
 
   * Merge rc_1 into debian/bookworm (0.1.0rc6-15, PR #77): a video clip wider

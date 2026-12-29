@@ -51,6 +51,17 @@ in the release package:
     and holds the JACK client <ms> before calling libjack: a stand-in for a
     libjack call that does not return, so a rig can run a real STOP behind
     it. The path must be in a directory the engine's user can write.
+
+1amfwm7k6dv (cuems-RELATIONS Plans/2026-12-22-go-names-its-cue-1amfwm7k6dv.md):
+
+``CUEMS_TEST_DELAY_COMMAND=<command>:<ms>[:<every>]`` (node)
+    every <command> (``go``, ``stop``, ``setnextcue``, ``cue_enabled``,
+    ``load``, ``unload``) sleeps <ms> when its turn comes, BEFORE it asks
+    for _command_lock; with <every>, only each <every>-th one (counted per
+    command, per process). The commands behind it wait (one thread runs
+    them in the order received); the receive hook is not delayed, so a
+    command sent meanwhile is RECEIVED before the delayed one runs (a GO
+    that waits, then a STOP: the GO is not started).
 """
 
 import os
@@ -73,6 +84,7 @@ KNOB_NAMES = (
     "CUEMS_TEST_CANCEL_AT",
     "CUEMS_TEST_MTC_JUMP",
     "CUEMS_TEST_JACK_STALL_MS",
+    "CUEMS_TEST_DELAY_COMMAND",
 )
 FRAME_MS = 40.0  # CUEMS MTC is always 25 fps
 CANCEL_ACTIONS = (
@@ -127,6 +139,29 @@ def drop_osc(path) -> bool:
         Logger.warning(f"TEST KNOB: dropped set_value #{n} to {path}")
         return True
     return False
+
+
+def delay_command_ms(command) -> float:
+    """How long this command sleeps, at its turn, before it asks for the
+    command lock (CUEMS_TEST_DELAY_COMMAND); 0.0 when the knob is off, is for another
+    command, or this is not one of the <every>-th."""
+    raw = _get("CUEMS_TEST_DELAY_COMMAND")
+    if raw is None or not isinstance(command, str):
+        return 0.0
+    parts = raw.split(":")
+    try:
+        name, ms = parts[0], float(parts[1])
+        every = int(parts[2]) if len(parts) > 2 else 1
+    except (IndexError, ValueError):
+        Logger.warning(f"TEST KNOB: CUEMS_TEST_DELAY_COMMAND={raw!r} ignored")
+        return 0.0
+    if name != command or ms <= 0 or every < 1:
+        return 0.0
+    key = f"delay:{command}"
+    with _lock:
+        _counts[key] = _counts.get(key, 0) + 1
+        n = _counts[key]
+    return ms if n % every == 0 else 0.0
 
 
 def probe_budget_s(default: float) -> float:

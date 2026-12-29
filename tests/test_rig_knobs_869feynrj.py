@@ -184,6 +184,11 @@ def _controller(interp_clock):
     c.mtc_listener = MagicMock()
     c.mtc_listener.is_receiving.return_value = True
     c.mtc_listener.interpolated_ms.side_effect = interp_clock
+    # The standby cue a GO starts: a lone ``pause`` cue, none behind it.
+    c._init_standby_state()
+    c._standby = SimpleNamespace(
+        id="cue-a", enabled=True, post_go="pause", target=None, _target_object=None
+    )
     return c
 
 
@@ -338,10 +343,15 @@ class TestCancelAt:
         calls = []
         # The receive hook takes the send time beside the value (1amfwm7jnqf
         # D31 d); the knob sends none (the arrival rule, with its WARNING).
-        node._on_command_received = (
-            lambda n, v, sent_ms=None: calls.append(("hook", n, v)) or False
+        # The hook's record goes to the handler with the command.
+        self.records = []
+        node._on_command_received = lambda n, v, sent_ms=None: calls.append(
+            ("hook", n, v)
+        ) or ("rec", n)
+        node._handle_nng_command = lambda n, v, rec=None: (
+            calls.append(("cmd", n, v)),
+            self.records.append(rec),
         )
-        node._handle_nng_command = lambda n, v: calls.append(("cmd", n, v))
         with (
             patch.object(NE.CUE_HANDLER, "_interpolated_clock", lambda m: clock),
             patch.object(NE, "sleep", side_effect=clock.sleep),
@@ -405,7 +415,7 @@ class TestCancelAt:
         assert plans[1][3] == 11_000.0 - 45.0
         clock = _Clock(10_000.0)
         node._on_command_received = lambda n, v, sent_ms=None: False
-        node._handle_nng_command = lambda n, v: None
+        node._handle_nng_command = lambda n, v, rec=None: None
         with (
             patch.object(NE.CUE_HANDLER, "_interpolated_clock", lambda m: clock),
             patch.object(NE, "sleep", side_effect=clock.sleep),
@@ -431,7 +441,7 @@ class TestCancelAt:
         clock = _Clock(10_000.0)  # the GO is handled at 10000 > 9880
         calls = []
         node._on_command_received = lambda n, v, sent_ms=None: False
-        node._handle_nng_command = lambda n, v: calls.append(n)
+        node._handle_nng_command = lambda n, v, rec=None: calls.append(n)
         with (
             patch.object(NE.CUE_HANDLER, "_interpolated_clock", lambda m: clock),
             patch.object(NE, "sleep", side_effect=clock.sleep),
@@ -445,6 +455,7 @@ class TestCancelAt:
     def test_stop_takes_the_nng_path(self, knobs):
         _, _, calls, _, _, _ = self._fire(knobs, "stop", -40.0)
         assert calls == [("hook", "stop", None), ("cmd", "stop", None)]
+        assert self.records == [("rec", "stop")]
 
     def test_disable_takes_the_cue_enabled_path(self, knobs):
         _, _, calls, _, _, cue = self._fire(knobs, "disable", -40.0)
@@ -462,7 +473,8 @@ class TestCancelAt:
             ("cmd", "go"),
         ]
         assert calls[1][2] == str(cue.id)
-        assert calls[3][2] == {"run_seq": 41, "lead_ms": 80.0}
+        assert calls[3][2] == {"run_seq": 41, "lead_ms": 80.0, "cue": str(cue.id)}
+        assert self.records == [("rec", "setnextcue"), ("rec", "go")]
 
     @pytest.mark.parametrize(
         "action, kind",

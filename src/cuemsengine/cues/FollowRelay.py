@@ -171,6 +171,18 @@ class FollowRelay:
         else:
             Logger.debug(f"Follow run {seq} (dropped {dropped} pending)")
 
+    def refuse_run(self, value) -> None:
+        """The node refused this GO (another load's, 1amfwm7k6dv): the run
+        its receipt opened is not this node's. Not a STOP: nothing is
+        counted as pending. Another run than this GO's is left alone."""
+        seq = value.get("run_seq") if isinstance(value, dict) else None
+        with self._lock:
+            if seq is None or seq != self._run_seq:
+                return
+            self._run_seq = None
+            self._table.clear()
+            self._next.clear()
+
     def end_run(self, why: str) -> None:
         """At a STOP's or a load's receipt: every pending follow is gone."""
         with self._lock:

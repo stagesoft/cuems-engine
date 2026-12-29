@@ -26,8 +26,8 @@ replaced:
   the fixture's `arm_ms` (the arm takes that long on this node) and `arm_fail`.
 - **The bus.** The driver delivers each command as the NNG receiver does: the
   receive hook `NodeEngine._on_command_received(name, value, sent_ms=…)` on this
-  process's main thread, in bus order, then (if not consumed) the command on a
-  thread of its own under `_command_lock`. What the node sends (a follow
+  process's main thread, in bus order, then (if not consumed) the command, one at a
+  time and in that order, under `_command_lock`, with the hook's record. What the node sends (a follow
   announcement or cancel, a `stop_project` STATUS) goes back to the driver.
 
 The patch points name today's engine internals; Step 2 of the plan may have to
@@ -277,6 +277,7 @@ def _make_cue(spec: dict, node: str):
             _set(cue, "action_type", "fade_action")
         except Exception:
             pass
+        _set(cue, "duration", timecode(spec["body"]))
         cue._action_target_object = None
     return cue
 
@@ -321,6 +322,7 @@ class SimScript:
         from cuemsutils.cues.Cue import Cue
 
         Cue.__init__(self.cuelist)
+        _set(self.cuelist, "id", cue_id("the script's list"))
         _set(self.cuelist, "contents", top)
         self.by_id = {str(c.id): c for c in self.by_name.values()}
 
@@ -346,6 +348,9 @@ class SimNode:
         self.outbox: list = []
         self.standby: list = []
         self.cmd_threads: list = []
+        self._lane: list = []  # commands waiting for their turn
+        self._lane_busy = False
+        self._lane_lock = threading.Lock()
         self._check_api()
         self._install_logging()
         self.script = SimScript(self.scenario["script"], self.name)
@@ -467,9 +472,19 @@ class SimNode:
         START_GATE.commit_follow = lambda cue, player, client, gen: True
         START_GATE.cancel = lambda *a, **k: "sim"
 
+        import cuemsengine.cues.run_cue  # noqa: F401  (the package has a function of that name)
+
+        RC = sys.modules["cuemsengine.cues.run_cue"]
+
         def run_cue(cue, mtc, frozen_mtc_ms=None):
             start = float(frozen_mtc_ms) if frozen_mtc_ms is not None else clock.now
-            from cuemsutils.cues import AudioCue, VideoCue
+            from cuemsutils.cues import ActionCue, AudioCue, DmxCue, VideoCue
+
+            if isinstance(cue, ActionCue):
+                # the engine's own setup: a fade's end is written there
+                RC.run_actionCue(cue, mtc, frozen_mtc_ms)
+                cue._reveal_ready = True
+                return
 
             for c in (cue, getattr(cue, "_marked_child", None)):
                 if c is None:
@@ -477,11 +492,9 @@ class SimNode:
                 c._start_mtc = _Tc(start)
                 c._reveal_ready = True
                 c._osc = object()
-                if isinstance(c, (AudioCue, VideoCue)):
-                    # the real setup puts the media's end there (run_cue)
+                if isinstance(c, (AudioCue, VideoCue, DmxCue)):
+                    # the real setup puts the body's end there (run_cue)
                     c._end_mtc = _Tc(start + getattr(c, "_sim_body_ms", 0.0))
-            from cuemsutils.cues import DmxCue
-
             if isinstance(cue, DmxCue):
                 from cuemsutils.log import Logger
 
@@ -518,7 +531,6 @@ class SimNode:
             end = start + body
             gen = getattr(cue, "_go_generation", 0)
             CH.CUE_HANDLER._wait_mtc(cue, mtc, end, gen)
-            cue._end_mtc = _Tc(end)
 
         CH.run_cue = run_cue
         CH.reveal_cue = reveal_cue
@@ -562,7 +574,14 @@ class SimNode:
             if not ch.find_armed_cue(cue):
                 ch.add_armed_cue(cue)
 
-        def disarm(cue, reason="unspecified"):
+        def disarm(cue, reason="unspecified", flagged=None, mark=None):
+            with ch._lock:  # as CueHandler._release_cue
+                if flagged is not None and flagged.enabled:
+                    return False
+                if mark is not None and ch._started_since(cue, mark):
+                    return False
+                if ch.run_over_locked(cue if reason == "cue_end" else None):
+                    return False
             cue.loaded = False
             try:
                 ch.remove_armed_cue(cue)
@@ -587,7 +606,6 @@ class SimNode:
             node_id=self.name,
             add_cue=lambda *a, **k: None,
             remove_cue=lambda *a, **k: None,
-            update_nextcue=lambda *a, **k: None,
             send_operation=lambda *a, **k: None,
             send_operation_nowait=lambda *a, **k: None,
         )
@@ -612,16 +630,20 @@ class SimNode:
         node._go_what = []
         node._ui_seq = 0
         node.cm = SimpleNamespace(node_uuid=self.name, node_conf={"uuid": self.name})
+        # 1amfwm7k6dv: the hook's counts, and this script held (no load token:
+        # the driver's toggles carry none).
+        node._init_entry_state()
+        with chain_pass._FLAG_LOCK:
+            node._flag_home = chain_pass.hold(self.script.cuelist, None)
         node.set_status = lambda *a, **k: None
         node.get_status = lambda *a, **k: None
-        node._broadcast_nextcue = lambda *a, **k: None
         node._notify_cue_enabled = lambda *a, **k: None
         node._notify_armed_ready = lambda *a, **k: None
         node._prearm_after_advance = lambda *a, **k: None
         node._gradient_cancel_all = lambda *a, **k: None
         node._test_cancel_at = lambda *a, **k: None
 
-        def notify_stop_project(cid):
+        def notify_stop_project(cid, run_seq):
             me.outbox.append(("stop_project", str(cid)))
 
         node._notify_stop_project = notify_stop_project
@@ -670,24 +692,39 @@ class SimNode:
     # -- the bus ----------------------------------------------------------------
     def bus(self, name, value, sent_ms):
         if name == "go_entry":
-            # an operator GO on a named cue: setnextcue, then the GO
-            self.node.next_cue_pointer = self.script.by_name[value["entry"]]
-            name, value = "go", value["go"]
-        consumed = False
+            # an operator GO on a named cue: the GO carries the cue it starts
+            # (1amfwm7k6dv); the node's own pointer is not touched.
+            entry = self.script.by_name[value["entry"]]
+            name, value = "go", {**value["go"], "cue": str(entry.id)}
+        rec = None
         try:
-            consumed = bool(
-                self.node._on_command_received(name, value, sent_ms=sent_ms)
-            )
+            rec = self.node._on_command_received(name, value, sent_ms=sent_ms)
         except Exception as e:  # NodeCommunications: never lose a command
             self.journal.append((self.clock.now, "ERROR", f"SIM: hook raised {e!r}"))
         self.clock.kick()
-        if consumed:
+        if rec is True:  # consumed by the hook (a follow)
             return
+        # One command at a time, in bus order (NNG-Commands). The thread ends
+        # when nothing is left: an idle one would never park on the clock.
+        with self._lane_lock:
+            self._lane.append((name, value, rec))
+            if self._lane_busy:
+                return
+            self._lane_busy = True
+        t = threading.Thread(target=self._drain, name="NNG-Commands", daemon=True)
+        t.start()
+        self.cmd_threads.append(t)
 
-        def run():
+    def _drain(self):
+        while True:
+            with self._lane_lock:
+                if not self._lane:
+                    self._lane_busy = False
+                    return
+                name, value, rec = self._lane.pop(0)
             try:
                 with self.node._command_lock:
-                    self.node._run_command_locked(name, value)
+                    self.node._run_command_locked(name, value, rec)
             except Exception:
                 self.journal.append(
                     (self.clock.now, "ERROR", "SIM: " + traceback.format_exc())
@@ -695,10 +732,6 @@ class SimNode:
             if name == "go":
                 p = self.node.next_cue_pointer
                 self.standby.append(getattr(p, "_sim_name", None) if p else None)
-
-        t = threading.Thread(target=run, name=f"Cmd:{name}", daemon=True)
-        t.start()
-        self.cmd_threads.append(t)
 
     def reply(self, stuck=None):
         out, self.outbox = self.outbox, []

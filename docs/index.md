@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+-->
+
 # cuems-engine
 
 **Timecode-driven audio, video, and DMX cueing engine with OSCQuery control.**
@@ -155,14 +161,14 @@ heartbeat jitter during a concurrent multi-GB transfer.
 
 ### Unattended playback: authored end of show, loop-back
 
-After the last cue the engine keeps `running = yes` by design: the operator decides when a show is over. A show that must end without an operator says so in its script with a project-scope **`stop_project`** ActionCue, which the controller turns into its own STOP (every node reports the cue, the first valid report wins); a show that must loop uses an ActionCue `play` aimed at its first cue. Recipes, journal lines and version requirements: [Unattended playback](unattended-playback.md).
+After the last cue the engine keeps `running = yes` by design: the operator decides when a show is over. A show that must end without an operator says so in its script with a project-scope **`stop_project`** ActionCue, which the controller turns into its own STOP (every node reports the cue; the report of the controller's own node engine ends the show, another node's only if that one has not come 0.5 s later); a show that must loop uses an ActionCue `play` aimed at its first cue. Recipes, journal lines and version requirements: [Unattended playback](unattended-playback.md).
 
 ### FadeCue and gradient-motiond integration
 
 `FadeCue` dispatches a `/gradient/start_fade` UDP OSC datagram to
 `gradient-motiond` via `GradientClient` (direct localhost UDP, not NNG).
-The engine does not poll for fade completion — it seeds `_end_mtc` on the
-FadeCue at dispatch time and `loop_fadeCue` holds the cue runner alive by
+The engine does not poll for fade completion — it sets `_end_mtc` on the
+FadeCue at its setup, on every node, and `loop_fadeCue` holds the cue runner alive by
 MTC-polling until the fade duration elapses. The daemon is a pure sink; no
 status messages flow back.
 
