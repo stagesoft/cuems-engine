@@ -161,7 +161,7 @@ heartbeat jitter during a concurrent multi-GB transfer.
 
 ### Unattended playback: authored end of show, loop-back
 
-After the last cue the engine keeps `running = yes` by design: the operator decides when a show is over. A show that must end without an operator says so in its script with a project-scope **`stop_project`** ActionCue, which the controller turns into its own STOP (every node reports the cue, the first valid report wins); a show that must loop uses an ActionCue `play` aimed at its first cue. Recipes, journal lines and version requirements: [Unattended playback](unattended-playback.md).
+After the last cue the engine keeps `running = yes` by design: the operator decides when a show is over. A show that must end without an operator says so in its script with a project-scope **`stop_project`** ActionCue, which the controller turns into its own STOP (every node reports the cue; the report of the controller's own node engine ends the show, another node's only if that one has not come 0.5 s later); a show that must loop uses an ActionCue `play` aimed at its first cue. Recipes, journal lines and version requirements: [Unattended playback](unattended-playback.md).
 
 ### FadeCue and gradient-motiond integration
 

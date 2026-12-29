@@ -180,7 +180,10 @@ class ControllerEngine(BaseEngine):
         and reports go by _load_token.
         _load_sent: the load command of _load_token has been queued.
         _cues: {id text: cue} of the loaded script (BaseEngine.link_script).
-        _toggle_n: {id text: number of the cue's last UI toggle} (F2).
+        _toggle_n: {id text: the last number sent to the nodes for the cue},
+        by a UI toggle (F2) or by a STOP (F6).
+        _stop_wait: the run (run_seq) whose stop_project from another box
+        waits for this box's own; under _run_seq_lock.
         _report_c: {id text: count of the last report taken for it} (F5).
         _tc_want: (what the timecode must do, "play" or "stop" or None; how
         many stops have been decided). Written only under _standby_lock, as
@@ -198,6 +201,7 @@ class ControllerEngine(BaseEngine):
         self._cues = {}
         self._toggle_n = {}
         self._report_c = {}
+        self._stop_wait = None
         self._tc_want = (None, 0)
         self._tc_lock = threading.Lock()
         self._tc_state = None
@@ -855,7 +859,12 @@ class ControllerEngine(BaseEngine):
         had applied (``after``), and if it is newer than the last report
         taken for that cue (``c``). Then the table, the cue object and the
         UI. Anything else is dropped: an older node's answer to a toggle, a
-        report of another load, one a later click overrides."""
+        report of another load, one a later click overrides.
+
+        A STOP numbers the flags it carries as toggles (F6), so a report
+        made before the node took a STOP's flags is dropped too: every node
+        then holds what that STOP carried, and the standby cue was chosen
+        by it. The ActionCue's change is not made; the line below says so."""
         data = operation.data if isinstance(operation.data, dict) else {}
         cue_id = str(data.get("cue_id") or "")
         sender = operation.sender
@@ -873,7 +882,7 @@ class ControllerEngine(BaseEngine):
             elif not isinstance(after, int) or not isinstance(count, int):
                 why = "no toggle number or count"
             elif after < self._toggle_n.get(cue_id, 0):
-                why = "a UI toggle made after it has the last word"
+                why = "a UI toggle or a STOP made after it has the last word"
             elif count <= self._report_c.get(cue_id, 0):
                 why = "an older report"
             else:
@@ -883,7 +892,9 @@ class ControllerEngine(BaseEngine):
                 cue.enabled = enabled
                 self._broadcast_cue_enabled(cue_id, enabled)
         if why is not None:
-            Logger.info(f"Flag report for cue {cue_id} from {sender} not taken: {why}")
+            # Every ActionCue on every other node writes one of the first kind.
+            log = Logger.debug if sender != self._controller_uuid() else Logger.info
+            log(f"Flag report for cue {cue_id} from {sender} not taken: {why}")
         else:
             Logger.info(f"Cue {cue_id} enabled status updated from node: {enabled}")
 
@@ -992,6 +1003,9 @@ class ControllerEngine(BaseEngine):
             self._forward_command_to_nodes("/engine/command/follow", data)
         Logger.info(f"Relayed {what}")
 
+    # How long another box's stop_project waits for this box's own.
+    _STOP_PROJECT_OWN_WAIT_S = 0.5
+
     def _handle_stop_project(self, operation: NodeOperation) -> None:
         """A node revealed a stop_project ActionCue, the authored end of the
         show (ClickUp 869fhjdq5). Run the operator STOP for it.
@@ -999,13 +1013,21 @@ class ControllerEngine(BaseEngine):
         Validated like a follow message (_relay_follow): adopted sender, cue in
         the loaded project and of the right type, show running, current
         run_seq. ActionCues are local on every node, so every node sends one
-        of these; the first valid one runs stop_script, which bumps run_seq,
-        and the others are then dropped at INFO as expected duplicates.
+        of these.
+
+        1amfwm7k6dv (Ion, 2026-12-23): the show ends at the message of THIS
+        box's own node engine. The controller takes flag reports from that
+        node only (D9), and that node queues the reports of the ActionCues
+        due before its stop_project ahead of it: so the STOP chooses the
+        standby cue, and carries the flags, with those changes made. The
+        first message of another box starts one wait per run
+        (_STOP_PROJECT_OWN_WAIT_S); if the own one has not ended the run by
+        then, that message does. The others are dropped at INFO.
 
         The lock is released BEFORE stop_script: it takes _run_seq_lock itself
-        in _bump_run_seq. The check-then-call window is closed because this
-        callback and the WebSocket STOP handler run on the same event loop,
-        and stop_script's own `running != yes` guard covers either order.
+        in _bump_run_seq. stop_script checks the run again in its own hold
+        (``run_seq``), so a STOP and a GO made in between, or during the
+        wait, leave the new run alone.
         """
         data = operation.data if isinstance(operation.data, dict) else None
         if data is None:
@@ -1040,12 +1062,49 @@ class ControllerEngine(BaseEngine):
                     f"running={self.get_status('running')})"
                 )
                 return
+            run_seq = self._run_seq
+            own = self._controller_uuid()
+            wait = waiting = False
+            if sender != own:
+                wait, waiting = True, self._stop_wait == run_seq
+                self._stop_wait = run_seq
+        if wait:
+            if waiting:
+                Logger.info(f"Dropping {what}: already waiting for this box's own")
+                return
+            Logger.info(
+                f"{what}: waiting {self._STOP_PROJECT_OWN_WAIT_S} s for this "
+                "box's own node engine to report it"
+            )
+            timer = threading.Timer(
+                self._STOP_PROJECT_OWN_WAIT_S,
+                self._stop_project_late,
+                args=(what, run_seq),
+            )
+            timer.daemon = True
+            timer.start()
+            return
         name = self.cue_names.get(cue_id, "")
         Logger.info(
             f'stop_project cue {cue_id} ("{name}") from node {sender}: '
             "stopping the show"
         )
-        self.stop_script(None)
+        self.stop_script(None, run_seq=run_seq)
+
+    def _stop_project_late(self, what: str, run_seq: int) -> None:
+        """The wait of another box's stop_project is over (a timer thread).
+        Nothing is decided here: stop_script does, in its hold."""
+        try:
+            if self.stop_script(None, run_seq=run_seq):
+                Logger.warning(
+                    f"{what}: no stop_project of this box's own node engine "
+                    f"was handled in {self._STOP_PROJECT_OWN_WAIT_S} s (not "
+                    "sent, or not handled yet); the show was stopped for this "
+                    "message. A flag an ActionCue changed at the end may not "
+                    "count."
+                )
+        except Exception as e:
+            Logger.error(f"{what}: the show could not be stopped ({e})", exc_info=True)
 
     #########################
     # Editor commands
@@ -2435,17 +2494,49 @@ class ControllerEngine(BaseEngine):
             f"{self._ARM_WATCHDOG_S:.0f}s: {sorted(pending)}"
         )
 
-    def stop_script(self, value):
+    def _stop_flags(self) -> dict:
+        """What a STOP makes equal on every node (F6): the flag of each cue
+        an enable / disable ActionCue of this script may have written, as
+        the cue's next toggle. Only cues of the flag table: a report is
+        taken for no other (the top list), so its flag here is never an
+        ActionCue's. Call with _standby_lock held. A number is taken only
+        once the whole table is made."""
+        out = {}
+        for cue in self._cues.values():
+            if getattr(cue, "action_type", None) not in ("enable", "disable"):
+                continue
+            target = self._cues.get(str(getattr(cue, "action_target", "") or ""))
+            tid = str(getattr(target, "id", ""))
+            if tid not in self.cue_enabled_status or tid in out:
+                continue
+            out[tid] = [self._toggle_n.get(tid, 0) + 1, bool(target.enabled)]
+        for tid, (number, _) in out.items():
+            self._toggle_n[tid] = number
+        return out
+
+    def stop_script(self, value, run_seq=None):
         """
         Handle STOP command - stop timecode, update status and forward to
         nodes.
+
+        ``run_seq``: only for an authored stop_project, the run it was sent
+        for; checked in the hold. None for the operator's STOP.
         """
         # 1amfwm7k6dv: one hold ends the run, puts the standby cue back on
         # the first enabled cue of the script (by the controller's flags)
         # and queues the STOP, which names that cue: every node arms from it.
         with self._standby_lock:
             if self.get_status("running") != "yes":
-                Logger.info("Script not running, nothing to stop.")
+                if run_seq is None:
+                    Logger.info("Script not running, nothing to stop.")
+                else:
+                    Logger.info(f"stop_project of run {run_seq}: the show is stopped")
+                return
+            if run_seq is not None and run_seq != self._run_seq:
+                Logger.info(
+                    f"stop_project of run {run_seq} dropped: that run has ended "
+                    f"(current {self._run_seq})"
+                )
                 return
 
             self._bump_run_seq("stop")
@@ -2457,11 +2548,20 @@ class ControllerEngine(BaseEngine):
             self._arm_arm_watchdog(what="Re-arm after STOP")
             standby = chain_pass.first_enabled(getattr(self.script, "cuelist", None))
             self._set_standby(standby, "stop")
-            self._forward_command_to_nodes(
-                "/engine/command/stop",
-                value,
-                extra={"standby": str(standby.id) if standby is not None else ""},
-            )
+            extra = {
+                "standby": str(standby.id) if standby is not None else "",
+                "load": self._load_token,
+            }
+            # The run has ended above: nothing here may keep the STOP from
+            # the nodes (a second STOP would answer "not running").
+            try:
+                extra["flags"] = self._stop_flags()
+            except Exception as e:
+                Logger.error(
+                    f"STOP: the flags it carries could not be made ({e}); "
+                    "it goes out without them, each node keeps its own"
+                )
+            self._forward_command_to_nodes("/engine/command/stop", value, extra=extra)
 
         # Outside the hold: the timecode itself (stopping the master waits).
         self._clear_playback_state()

@@ -2,17 +2,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
 """A node's flags belong to the load whose script it holds (1amfwm7k6dv, the
-flag rule F3, F4 and F7; AC3 e and f).
+flag rule F3, F4, F6 and F7; AC3 e and f).
 
 A UI toggle carries the token of its load: the node applies it at its receipt
 when it holds that load's script, and keeps it otherwise until it has read
 that script. An ActionCue's change is reported with the values of its write.
+A STOP carries the controller's flags of the cues ActionCues aim at.
 The ``armed`` report names the load.
 """
 
 import threading
 import time
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -262,6 +263,19 @@ def test_a_report_has_the_values_of_its_write():
         assert _flag(node) is True
 
 
+def test_a_report_is_queued_and_not_dropped_by_a_timeout():
+    """As the node's stop_project is: they leave in the order of the calls."""
+    with kit.node(scripts={"show": _show()}) as node:
+        _receive(node, _load())
+        comms = node.handler.communications_thread
+        comms.send_operation.reset_mock()
+        _sink(node, _action(node, "disable"))
+        queued = [c.args[0].target for c in comms.send_operation_nowait.mock_calls]
+        assert queued == ["cue_enabled"]
+        waited = [c.args[0].target for c in comms.send_operation.mock_calls]
+        assert "cue_enabled" not in waited
+
+
 def test_reports_are_counted_per_script():
     with kit.node(scripts={"show": _show()}) as node:
         _receive(node, _load())
@@ -330,6 +344,186 @@ def test_an_action_of_a_script_the_node_let_go_of_reports_nothing():
         assert node.engine._flag_home.count == 0
         node.handler.disarm.assert_not_called()
         assert _flag(node) is True
+
+
+def test_a_disable_disarms_by_the_flag_that_was_written():
+    """disarm() reads that flag again in its hold: the cue's own, or the
+    CueList's when its first enabled child is the one disarmed."""
+
+    def make():
+        off = kit.cue("D", enabled=False)
+        inner = kit.cuelist("L", [kit.cuelist("M", [off, kit.cue("E")])])
+        return kit.Script(kit.cue("A"), kit.cue("B"), inner, name="show")
+
+    with kit.node(scripts={"show": make}) as node:
+        _receive(node, _load())
+        find = node.engine.script.find
+        for name, player in (("B", "B"), ("L", "E")):
+            node.handler.disarm.reset_mock()
+            _sink(node, _action(node, "disable", name))
+            node.handler.disarm.assert_called_once_with(
+                find(kit.cue_id(player)),
+                reason="disabled",
+                flagged=find(kit.cue_id(name)),
+            )
+
+
+def test_an_action_whose_flag_was_written_again_arms_and_disarms_nothing():
+    """Between its write and its sink a toggle enabled the cue: it reports
+    its own write, and leaves the player to the toggle."""
+    with kit.node(scripts={"show": _show()}) as node:
+        _receive(node, _load())
+        outcome = _action(node, "disable")
+        node.engine.script.find(B).enabled = True
+        with node.log() as log:
+            _sink(node, outcome)
+        assert [a["enabled"] for a in _answers(node)] == [False]
+        node.handler.disarm.assert_not_called()
+        assert any("written again since" in x for x in log.lines("info"))
+
+
+# ---------------------------------------------------------------------------
+# F6: the flags a STOP carries
+# ---------------------------------------------------------------------------
+
+
+def _stop(flags=None, token="T1", standby="A", **beside):
+    if flags is not None:
+        beside["flags"] = flags
+    return kit.command(
+        "stop", "stop", load=token, standby=kit.cue_id(standby), **beside
+    )
+
+
+def test_a_stops_flags_are_written_between_the_end_of_the_passes_and_the_re_arm():
+    """The re-arm walks the script by them: B, off on this node only, is
+    armed; C, on here only, is not."""
+
+    def make():
+        return kit.Script(
+            kit.cue("A", post_go="go"), kit.cue("B", post_go="go"), kit.cue("C")
+        )
+
+    seen = []
+    with kit.node(scripts={"show": make}) as node:
+        _receive(node, _load())
+        _sink(node, _action(node, "disable", "B"))
+        ready = node.engine.ready_script
+
+        def stopping():
+            # Until here an ActionCue of the run can still write.
+            seen.append((_flag(node, "B"), _flag(node, "C")))
+
+        node.handler.stop_all_cues.side_effect = stopping
+
+        def noting(*args, **kwargs):
+            seen.append((_flag(node, "B"), _flag(node, "C")))
+            return ready(*args, **kwargs)
+
+        c = kit.cue_id("C")
+        with patch.object(node.engine, "ready_script", noting), node.log() as log:
+            _receive(node, _stop({B: [1, True], c: [1, False]}))
+        assert seen == [(False, True), (True, False)]
+        assert node.engine._flag_home.n == {B: 1, c: 1}
+        assert [x for x in log.lines("info") if x.startswith("STOP: cue")] == [
+            f"STOP: cue {B} set to True, as the controller has it",
+            f"STOP: cue {c} set to False, as the controller has it",
+        ]
+
+
+def test_a_stop_writes_a_cuelist_and_a_cue_inside_one():
+    def make():
+        return kit.Script(kit.cue("A"), kit.cuelist("L", [kit.cue("D")]), name="show")
+
+    with kit.node(scripts={"show": make}) as node:
+        _receive(node, _load())
+        flags = {kit.cue_id("L"): [1, False], kit.cue_id("D"): [1, False]}
+        _receive(node, _stop(flags))
+        assert _flag(node, "L") is False and _flag(node, "D") is False
+
+
+def test_a_toggle_received_after_the_stop_keeps_the_last_word():
+    """It is received while the STOP waits for its turn: its number is above
+    the STOP's."""
+    with kit.node(scripts={"show": _show()}) as node:
+        receiver = kit.Receiver(node)
+        receiver.receive(_load())
+        assert receiver.done()
+        receiver.hold("stop")
+        receiver.receive(_stop({B: [1, False]}), _toggle(on=True, n=2))
+        assert _flag(node) is True
+        receiver.release()
+        assert receiver.done()
+        receiver.close()
+        assert _flag(node) is True and node.engine._flag_home.n == {B: 2}
+
+
+@pytest.mark.parametrize(
+    "beside",
+    [
+        {"token": "T0", "flags": {B: [1, False]}},
+        {"token": None, "flags": {B: [1, False]}},
+        {"flags": None},
+        {"flags": {}},
+        {"flags": {kit.cue_id("not here"): [1, False]}},
+    ],
+)
+def test_a_stop_that_writes_no_flag(beside):
+    with kit.node(scripts={"show": _show()}) as node:
+        _receive(node, _load())
+        with node.log("error") as log:
+            _receive(node, _stop(**beside))
+        assert _flag(node) is True and node.engine._flag_home.n == {}
+        assert log.lines() == []
+        assert len(_armed_reports(node)) == 2
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        [B, 1, False],
+        {B: False},
+        {B: [1, False], kit.cue_id("C"): [None, False]},
+        {B: [1, False], kit.cue_id("C"): [True, False]},
+        {B: [1, False], kit.cue_id("C"): [1]},
+    ],
+)
+def test_flags_a_node_cannot_read_write_nothing_and_the_node_arms(flags):
+    with kit.node(scripts={"show": _show()}) as node:
+        _receive(node, _load())
+        with node.log("error") as log:
+            _receive(node, _stop(flags))
+        assert _flag(node) is True and node.engine._flag_home.n == {}
+        (line,) = log.lines()
+        assert line.startswith("STOP: its flags are not usable")
+        assert len(_armed_reports(node)) == 2
+
+
+# ---------------------------------------------------------------------------
+# F6 and F8 across a cluster
+# ---------------------------------------------------------------------------
+
+
+def test_a_flag_only_one_node_changed_is_the_controllers_again_after_a_stop():
+    """The other box ran a ``disable`` that the controller's own box did not
+    (a GO it did not start): after the STOP every copy is the own box's."""
+
+    def make():
+        off = kit.cue("off-B")
+        off.action_type, off.action_target = "disable", B
+        return kit.Script(kit.cue("A"), kit.cue("B"), off, name="show")
+
+    with kit.cluster({"show": make}, nodes=("node-1", "node-2")) as made:
+        made.load()
+        made.controller.go_script(None)
+        assert made.settle()
+        other = made.nodes["node-2"]
+        _sink(other, _action(other, "disable"))
+        assert [_flag(n) for n in made.nodes.values()] == [True, False]
+        made.controller.stop_script("stop")
+        assert made.settle()
+        assert [_flag(n) for n in made.nodes.values()] == [True, True]
+        assert made.controller.script.find(B).enabled is True
 
 
 # ---------------------------------------------------------------------------

@@ -31,6 +31,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 sys.modules.setdefault("cuemsutils.tools.Osc_nodes_hub", Mock())
 
+import pytest  # noqa: E402
 from cuemsutils.cues import ActionCue, CueList  # noqa: E402
 
 from cuemsengine.cues.CueHandler import CueHandler, _ArmClaim, _ArmWalk  # noqa: E402
@@ -289,6 +290,82 @@ class TestRestoreReasons:
             m.startswith(f"Not restoring ActionCue {b.id}") and "disabled" in m
             for m in _messages(logger)
         )
+
+
+class TestADisarmBecauseItIsDisabled:
+    """1amfwm7k6dv: ``flagged``'s flag is read again in the lock section that
+    unpublishes the cue."""
+
+    @pytest.mark.parametrize("by_list", [False, True])
+    def test_a_cue_enabled_meanwhile_stays_armed(self, by_list):
+        players = Players()
+        ch = _handler()
+        b = _cue("B", post_go="pause")
+        root = _list(_cue("A"), b)
+        flagged = _list(b) if by_list else b
+        with _Ctx(_patches(players)):
+            _load(ch, root)
+            flagged.enabled = False
+            flagged.enabled = True  # after the caller's look
+            assert ch.disarm(b, reason="disabled", flagged=flagged) is False
+            assert b.loaded and ch.find_armed_cue(b) and b.id in players.live
+            flagged.enabled = False
+            assert ch.disarm(b, reason="disabled", flagged=flagged) is True
+            assert not b.loaded and not ch.find_armed_cue(b)
+
+    def test_enabled_while_the_disarm_waits_for_the_lock(self):
+        """The writer has the lock when the disarm is asked for."""
+        players = Players()
+        ch = _handler()
+        b = _cue("B", post_go="pause")
+        with _Ctx(_patches(players)):
+            _load(ch, _list(_cue("A"), b))
+            b.enabled = False
+            with ch._lock:
+                out = _spawn(ch.disarm, b, reason="disabled", flagged=b)
+                time.sleep(0.05)
+                b.enabled = True
+            out["thread"].join(RESTORE_S)
+            assert b.loaded and ch.find_armed_cue(b)
+
+    def test_an_arm_of_a_loaded_cue_enabled_meanwhile_finds_it_armed(self):
+        """arm() of a disabled, loaded cue disarms it, unless it has been
+        enabled between its look and that disarm."""
+        players = Players()
+        ch = _handler()
+        b = _cue("B", post_go="pause")
+        with _Ctx(_patches(players)):
+            _load(ch, _list(_cue("A"), b))
+            b.enabled = False
+            real = ch.disarm
+
+            def disarm(cue, **kwargs):
+                b.enabled = True
+                return real(cue, **kwargs)
+
+            ch.disarm = disarm
+            assert ch.arm(b) is True
+            assert b.loaded and ch.find_armed_cue(b)
+
+    def test_that_arm_says_no_to_a_run_a_stop_has_ended(self):
+        """The cue is armed, but by the STOP: the asker's epoch is over."""
+        players = Players()
+        ch = _handler()
+        b = _cue("B", post_go="pause")
+        with _Ctx(_patches(players)):
+            _load(ch, _list(_cue("A"), b))
+            b.enabled = False
+            real = ch.disarm
+
+            def disarm(cue, **kwargs):
+                b.enabled = True
+                with ch._lock:
+                    ch._disarm_epoch += 1
+                return real(cue, **kwargs)
+
+            ch.disarm = disarm
+            assert ch.arm(b) is False
+            assert b.loaded and ch.find_armed_cue(b)
 
 
 # --------------------------------------------------------------------------
