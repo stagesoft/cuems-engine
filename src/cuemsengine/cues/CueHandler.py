@@ -32,6 +32,7 @@ from .loop_mode import wrap_active
 from .run_cue import (
     blank_cue,
     current_pass,
+    first_enabled_child,
     installed_guard,
     installed_pass,
     picked_child,
@@ -1535,7 +1536,11 @@ class CueHandler:
             )
 
     def disarm(
-        self, cue: Cue, reason: str = "unspecified", flagged: Cue | None = None
+        self,
+        cue: Cue,
+        reason: str = "unspecified",
+        flagged: Cue | None = None,
+        mark=None,
     ) -> bool:
         """Disarms a cue: unpublishes it and releases its player and layers.
 
@@ -1561,13 +1566,72 @@ class CueHandler:
         Whoever enables a cue writes the flag first and then looks, under this
         lock, whether the cue is armed: so either this sees the new flag, or
         that look finds the cue unarmed and arms it (1amfwm7k6dv).
+
+        ``mark``: what a stop action left on ``cue`` (ActionHandler._StopMark).
+        Started again since, in the lock section that would unpublish it: the
+        cue is the new run's, nothing is done (False) (1amfwm7qc43).
         """
+        if mark is not None:
+            return self._release_cue(
+                cue, reason, guard=lambda: not self._started_since(cue, mark)
+            )
         take_over = bool(getattr(self._teardown_local(), "active", False))
         if flagged is None:
             return self._release_cue(cue, reason, take_over=take_over)
         return self._release_cue(
             cue, reason, guard=lambda: not chain_pass.cue_enabled(flagged)
         )
+
+    @staticmethod
+    def _started_since(cue: Cue, mark) -> bool:
+        """Whether a newer run has ``cue`` than the one a stop action marked:
+        its go() moves the generation, and the pass was written on the cue
+        when it was minted. Both: a pass that holds the cue and has not
+        dispatched it yet arms it again if it must, and a retake (same pass)
+        is of the run that was stopped. Call with self._lock held."""
+        return (
+            getattr(cue, "_go_generation", 0) != mark.generation
+            and getattr(cue, "_pass", None) is not mark.run
+        )
+
+    def hide_if_started_later(self, cue: Cue, mark, mtc: MtcListener) -> None:
+        """A stop action did not unload ``cue`` because it was started again
+        (1amfwm7qc43). If that start is still to come (a prewait), the picture
+        of the run that was stopped is hidden until then; one on stage or
+        committed is left alone, so a restart at once shows no black. A silent
+        run (the cue disabled since it went on stage) brings no picture of its
+        own: the old one is hidden whatever its start. A CueList's picture is
+        the child's it had on stage, unless that child has a GO of its own
+        since."""
+        with self._lock:
+            if self.run_over_locked() or not self._started_since(cue, mark):
+                return
+            shown = cue
+            if isinstance(cue, CueList):
+                shown = mark.child
+                if shown is None or getattr(shown, "_go_generation", 0) != getattr(
+                    shown, "_cuelist_child_gen", None
+                ):
+                    return
+            decided = self._decided_locked(cue, self._now_ms(mtc)) is not None
+            if decided and self._shows_again_locked(cue, shown):
+                return
+            blank_cue(shown, mtc)
+
+    @staticmethod
+    def _shows_again_locked(cue: Cue, shown: Cue) -> bool:
+        """Whether the run ``cue`` has now brings the picture of ``shown``:
+        the cue itself, or the child a CueList had on stage. A list whose
+        setup is still to come picks its child from the flags, as they are.
+        Call with self._lock held."""
+        if shown is cue:
+            return not getattr(cue, "_thread_silent", False)
+        if getattr(shown, "_cuelist_pass", None) == (
+            id(cue),
+            getattr(cue, "_go_generation", 0),
+        ):
+            return True
+        return chain_pass.cue_enabled(cue) and first_enabled_child(cue) is shown
 
     # Disarm reasons after which a member of the restore set is armed again
     # in the background (1amfwm7mn29, D2): the two that disarm while the
@@ -1887,7 +1951,9 @@ class CueHandler:
         except Exception:
             return arrival
 
-    def cancel_pending_descendants(self, cue: Cue, until: Cue | None = None) -> int:
+    def cancel_pending_descendants(
+        self, cue: Cue, until: Cue | None = None, mark=None
+    ) -> int:
         """Cancel the cues of the target's pass a stop takes with it
         (1amfwm7jnqf D9, X1, Design §5).
 
@@ -1906,16 +1972,22 @@ class CueHandler:
         walk (ActionCues are local everywhere). A DMX cue whose scene is
         already in the player fires (D25, today's dmxplayer).
 
+        ``mark``: what the action left on the target (ActionHandler._StopMark).
+        If a newer pass has the target since, it has the cues behind it too:
+        nothing is cancelled (1amfwm7qc43).
+
         Returns how many cues were cancelled.
         """
         cancelled = []
-        p = getattr(cue, "_pass", None)
         t_stop = None
         if until is not None:
             t_stop = self._start_in_pass(until, getattr(until, "_pass", None))
         with self._lock:
             if self.run_over_locked():
                 return 0  # a stop action of the run before
+            p = getattr(cue, "_pass", None)
+            if mark is not None and p is not mark.run:
+                return 0  # started again since
             self._chain_epoch = self._chain_epoch + 1
             epoch = self._chain_epoch
             # Mark the target too: a dispatch of it in flight must not come
@@ -2570,6 +2642,10 @@ class CueHandler:
                 # The round before it, until this one's anchor (target_on).
                 c._pass_before = getattr(c, "_pass", None)
                 c._pass = p
+                if not getattr(c, "_local", False):
+                    # go() takes a stop's mark back on this node's cues; no
+                    # go() of another node's cue runs here (1amfwm7qc43).
+                    c._stop_requested = False
             except Exception:
                 pass
         self._add_steps(p)

@@ -223,18 +223,27 @@ class TestActionHandlers:
     def _action(self):
         return SimpleNamespace(id="S", post_go="go", _target_object=None)
 
+    @staticmethod
+    def _mark(t):
+        """The run the action found, as it left it (1amfwm7qc43)."""
+        return AH._StopMark(t._go_generation, getattr(t, "_pass", None))
+
     def test_stop_cancels_descendants(self):
         t, nxt = self._target()
         ch, s = MagicMock(), self._action()
         with patch("cuemsengine.cues.ActionHandler.time.sleep"):
             AH._handle_stop(ch, s, t, MagicMock())
-        ch.cancel_pending_descendants.assert_called_once_with(t, until=s)
+        ch.cancel_pending_descendants.assert_called_once_with(
+            t, until=s, mark=self._mark(t)
+        )
 
     def test_fade_out_cancels_descendants(self):
         t, nxt = self._target()
         ch, s = MagicMock(), self._action()
         AH._handle_fade_out(ch, s, t, MagicMock())
-        ch.cancel_pending_descendants.assert_called_once_with(t, until=s)
+        ch.cancel_pending_descendants.assert_called_once_with(
+            t, until=s, mark=self._mark(t)
+        )
 
     def test_pause_cancels_descendants_but_leaves_its_target_alone(self):
         """pause deliberately does not bump the target's generation — the
@@ -243,7 +252,9 @@ class TestActionHandlers:
         gen_before = t._go_generation
         ch, s = MagicMock(), self._action()
         AH._handle_pause(ch, s, t, MagicMock())
-        ch.cancel_pending_descendants.assert_called_once_with(t, until=s)
+        ch.cancel_pending_descendants.assert_called_once_with(
+            t, until=s, mark=self._mark(t)
+        )
         assert t._stop_requested is True
         assert t._go_generation == gen_before
 
@@ -263,7 +274,9 @@ class TestActionHandlers:
             res = AH._handle_stop(ch, s, t, MagicMock())
         assert res["status"] == "applied"
         assert t._stop_requested is True
-        ch.cancel_pending_descendants.assert_called_once_with(t, until=s)
+        ch.cancel_pending_descendants.assert_called_once_with(
+            t, until=s, mark=self._mark(t)
+        )
 
 
 class TestScopeUntilTheStop:

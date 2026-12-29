@@ -574,9 +574,11 @@ class SimNode:
             if not ch.find_armed_cue(cue):
                 ch.add_armed_cue(cue)
 
-        def disarm(cue, reason="unspecified", flagged=None):
+        def disarm(cue, reason="unspecified", flagged=None, mark=None):
             with ch._lock:  # as CueHandler._release_cue
                 if flagged is not None and flagged.enabled:
+                    return False
+                if mark is not None and ch._started_since(cue, mark):
                     return False
                 if ch.run_over_locked(cue if reason == "cue_end" else None):
                     return False
