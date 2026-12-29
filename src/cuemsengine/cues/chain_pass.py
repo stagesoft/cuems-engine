@@ -18,6 +18,9 @@ are read by duck typing (`prewait` / `postwait` with `.milliseconds_exact`,
 - the flag as every node sees it (D31 d): :func:`ui_toggle`,
   :func:`action_toggle`, :func:`common_enabled`, :func:`retire`, with the
   records a node keeps on a cue;
+- :func:`standby_after`: the standby cue a GO leaves (1amfwm7k6dv);
+- :class:`FlagHome`: what a node keeps for the flags of one load
+  (1amfwm7k6dv, the flag rule F1-F5);
 - :class:`StepOrder`: a node does what more than one node does in the order
   of the instants at which it is due;
 - :func:`as_enabled`, :func:`cue_enabled`, :func:`normalise_enabled`: a cue's
@@ -90,6 +93,126 @@ def layout(entry, anchor_ms: float, mode: str = SEQUENTIAL) -> list:
         arrival += advance_ms(cue, mode)
         cue = getattr(cue, "_target_object", None)
     return out
+
+
+# ---------------------------------------------------------------------------
+# the standby cue after a GO (1amfwm7k6dv; N2, D30, D6)
+# ---------------------------------------------------------------------------
+
+#: Cue._next_enabled's own limit: more disabled cues in a row give no cue.
+_DISABLED_RUN = 50
+
+
+class _Loop(Exception):
+    """The walk came back to a cue it has not finished: no ``pause``."""
+
+
+def first_enabled(cuelist):
+    """The first enabled cue of a list's own contents, or None."""
+    for cue in getattr(cuelist, "contents", None) or ():
+        if cue is not None and cue_enabled(cue):
+            return cue
+    return None
+
+
+def _next_enabled(cue):
+    """Cue._next_enabled: the first enabled cue along the links behind
+    ``cue``; None past _DISABLED_RUN disabled cues, or where a cue has no
+    ``target``."""
+    nxt = getattr(cue, "_target_object", None) if getattr(cue, "target", None) else None
+    depth = 0
+    while nxt is not None and not cue_enabled(nxt):
+        nxt = (
+            getattr(nxt, "_target_object", None)
+            if getattr(nxt, "target", None)
+            else None
+        )
+        depth += 1
+        if depth > _DISABLED_RUN:
+            return None
+    return nxt
+
+
+def _next_cue(start):
+    """What ``start.get_next_cue()`` returns (cuemsutils Cue / CueList), as a
+    loop: no recursion and no count limit, a script is finite. ``path`` is
+    what is still open: every cue being walked and every CueList stepped
+    into. When a list's contents give no cue, what was walked inside them
+    leaves the path and the list's own link is walked. A cue met again while
+    it is open is a chain that comes back with no ``pause``: _Loop."""
+    path, on_path, lists = [], set(), []
+    cue, own_link = start, False
+    while True:
+        if not own_link:
+            if id(cue) in on_path:
+                raise _Loop()
+            path.append(cue)
+            on_path.add(id(cue))
+            first = first_enabled(cue) if hasattr(cue, "contents") else None
+            if first is not None:
+                lists.append((cue, len(path)))
+                if getattr(first, "post_go", None) != "pause":
+                    cue = first
+                    continue
+                found = _next_enabled(first)
+                if found is not None:
+                    return found
+                cue, own_link = _leave_list(path, on_path, lists), True
+                continue
+        own_link = False
+        nxt = _next_enabled(cue)
+        if nxt is None:
+            if not lists:
+                return None
+            cue, own_link = _leave_list(path, on_path, lists), True
+            continue
+        if getattr(cue, "post_go", None) == "pause":
+            return nxt
+        cue = nxt
+
+
+def _leave_list(path, on_path, lists):
+    """A list's contents gave no cue: back to the list, for its own link."""
+    cuelist, mark = lists.pop()
+    for gone in path[mark:]:
+        on_path.discard(id(gone))
+    del path[mark:]
+    return cuelist
+
+
+def standby_after(cue):
+    """The standby cue after a GO on ``cue`` (N2, D30): the first enabled cue
+    behind Z, the first ``pause`` cue reached from ``cue`` along the links,
+    enabled or not. Z enabled, or no Z: what ``cue.get_next_cue()`` gives. Z
+    disabled: the first enabled cue behind it. A chain that comes back to a
+    cue with no ``pause`` gives ``cue`` itself, with one INFO line (D6):
+    another GO starts the loop again. Never raises for a loop."""
+    z, seen = cue, set()
+    while (
+        z is not None
+        and id(z) not in seen
+        and getattr(z, "post_go", None) != "pause"
+        and getattr(z, "_target_object", None) is not None
+    ):
+        seen.add(id(z))
+        z = z._target_object
+    looped = z is not None and id(z) in seen
+    if looped or z is None or cue_enabled(z):
+        try:
+            return _next_cue(cue)
+        except _Loop:
+            Logger.info(
+                f"Cue {getattr(cue, 'id', cue)} is in a chain that comes back "
+                "with no pause: the standby cue stays on it"
+            )
+            return cue
+    nxt, seen = getattr(z, "_target_object", None), {id(z)}
+    while nxt is not None and not cue_enabled(nxt):
+        if id(nxt) in seen:
+            return None
+        seen.add(id(nxt))
+        nxt = getattr(nxt, "_target_object", None)
+    return nxt
 
 
 class Pass:
@@ -400,6 +523,91 @@ def forget(cues=None) -> None:
 def has_records(cue) -> bool:
     d = getattr(cue, "__dict__", None)
     return bool(d and d.get("_toggle_records"))
+
+
+# ---------------------------------------------------------------------------
+# a node's flags of one load (1amfwm7k6dv, the flag rule)
+# ---------------------------------------------------------------------------
+
+
+def script_cues(cuelist) -> dict:
+    """Every cue under ``cuelist`` and the list itself, ``{id text: cue}``;
+    the first cue wins an id, as ``CueList.find`` does."""
+    out, seen, todo = {}, set(), [cuelist]
+    while todo:
+        cue = todo.pop(0)
+        if cue is None or id(cue) in seen:
+            continue
+        seen.add(id(cue))
+        cue_id = getattr(cue, "id", None)
+        if cue_id is not None:
+            out.setdefault(str(cue_id), cue)
+        todo[0:0] = [c for c in (getattr(cue, "contents", None) or []) if c is not None]
+    return out
+
+
+class FlagHome:
+    """What a node keeps for the flags of the script of ONE load, from the
+    moment it has read that script (the swap) until it lets go of it (the
+    next load's teardown, an unload). Every cue of the script points at it
+    (``cue._flag_home``), so whoever writes a cue's flag knows, from the cue
+    alone, whether the node still holds that cue's script.
+
+    token: the load's token, as the controller sent it with the load
+        command; None when the load carried none (an older controller).
+    held: False once the node has let go of the script.
+    cues: ``{id text: cue}`` of that script.
+    n: ``{id text: number}``, the number of the last UI toggle applied to
+        each cue (F3).
+    count: how many flag reports the node has made for this script (F4).
+
+    Every field is read and written with _FLAG_LOCK held."""
+
+    __slots__ = ("token", "held", "cues", "n", "count")
+
+    def __init__(self, token, cues: dict):
+        self.token = token
+        self.held = True
+        self.cues = cues
+        self.n = {}
+        self.count = 0
+
+
+def hold(cuelist, token) -> FlagHome:
+    """The swap: the node now holds this script. Call with _FLAG_LOCK."""
+    home = FlagHome(token, script_cues(cuelist))
+    for cue in home.cues.values():
+        try:
+            cue._flag_home = home
+        except Exception as e:
+            Logger.error(f"cue {getattr(cue, 'id', cue)}: not held ({e})")
+    return home
+
+
+def held(cue) -> bool:
+    """Whether the node still holds the script ``cue`` belongs to. Call with
+    _FLAG_LOCK."""
+    d = getattr(cue, "__dict__", None)
+    home = d.get("_flag_home") if d else None
+    return home is not None and home.held
+
+
+def action_report(cue, live) -> dict | None:
+    """The report of a flag an ActionCue has just changed (F4), taken in the
+    hold of _FLAG_LOCK that wrote it: the flag that write left, the load's
+    token, the number of the cue's last UI toggle and the node's count.
+    None when the cue is not one of the script the node holds: nothing is
+    reported then, and nothing counted. Call with _FLAG_LOCK."""
+    if not held(cue):
+        return None
+    home = cue._flag_home
+    home.count += 1
+    return {
+        "enabled": bool(live),
+        "load": home.token,
+        "after": int(home.n.get(str(cue.id), 0)),
+        "c": home.count,
+    }
 
 
 # ---------------------------------------------------------------------------

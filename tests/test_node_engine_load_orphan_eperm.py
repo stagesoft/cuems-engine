@@ -59,7 +59,6 @@ def _load_patches(ne):
         "ready_project": patch.object(ne, "ready_project"),
         "ready_script": patch.object(ne, "ready_script"),
         "lock_file": patch.object(ne, "set_show_lock_file"),
-        "nextcue": patch.object(ne, "_broadcast_nextcue"),
         "disarm": patch.object(CUE_HANDLER, "disarm_all"),
         "stop": patch.object(CUE_HANDLER, "stop_all_cues"),
         # Only the OS is faked under the sweep: pgrep lists one untracked

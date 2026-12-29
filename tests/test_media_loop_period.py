@@ -346,6 +346,8 @@ def test_the_controller_warns_about_a_legacy_node():
     from cuemsengine.ControllerEngine import ControllerEngine
 
     c = ControllerEngine.__new__(ControllerEngine)
+    c._init_standby_state()
+    c._load_token = "load-1"
     c._adopted_nodes = {"n1"}
     c._required_nodes = {"n1", "n2"}
     c._armed_nodes = set()

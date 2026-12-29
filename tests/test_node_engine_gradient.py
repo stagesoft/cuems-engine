@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileContributor: Adrià Masip <adria@stagelab.coop>
+# SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
 """Unit tests for NodeEngine gradient-motiond wiring — Phase 4 / T008 + T011.
 
 Covers (T008):
@@ -181,7 +182,6 @@ class TestStopPlaybackCancelAll:
             patch.object(ne, "unload_video_devs"),
             patch.object(ne, "set_status"),
             patch.object(ne, "ready_script"),
-            patch.object(ne, "_broadcast_nextcue"),
         ]
 
     def test_cancel_all_fires_before_stop_all_cues(self):
@@ -285,7 +285,6 @@ class TestLoadProjectCancelAll:
             patch.object(ne, "ready_project"),
             patch.object(ne, "ready_script"),
             patch.object(ne, "set_show_lock_file"),
-            patch.object(ne, "_broadcast_nextcue"),
             patch.object(CUE_HANDLER, "disarm_all"),
         ]
 

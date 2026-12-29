@@ -175,12 +175,12 @@ class NodesHub(NngBusHub):
 
         The callback receives: (sender, message)
 
-        After a handled message the controller only yields: 10 ms after each
-        one was a queue, 1.7 s long behind 20 ActionCues at one instant. A
-        node keeps the pause. It runs each command in a thread of its own and
-        those threads race for the command lock, so the pause is what keeps
-        two commands apart (1amfwm7k6dv ends that, and the pause with it).
-        get_operation() waits for a message, so neither loop is tight.
+        After a handled message the loop only yields: 10 ms after each one
+        was a queue, 1.7 s long behind 20 ActionCues at one instant on the
+        controller. Nothing leans on a pause: the controller's callbacks run
+        here, one at a time, and a node queues each command for one thread
+        that runs them in the order received (NodeCommunications).
+        get_operation() waits for a message, so the loop is not tight.
         """
         if not self._on_operation_received:
             Logger.warning("No operation callbacks set")
@@ -201,8 +201,7 @@ class NodesHub(NngBusHub):
                                 await callback(operation)
                             else:
                                 callback(operation)
-                handled_by_controller = operation and self.mode is self.Mode.LISTENER
-                await asyncio.sleep(0 if handled_by_controller else 0.01)
+                await asyncio.sleep(0)
 
             except Exception as e:
                 Logger.error(f"{type(e)} handling {operation}: {e}")

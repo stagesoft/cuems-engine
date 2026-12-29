@@ -118,6 +118,11 @@ def _controller():
     c.script = MagicMock()
     c.get_status = MagicMock(return_value="yes")
     c.set_status = MagicMock()
+    # The standby cue a GO starts: a lone ``pause`` cue, none behind it.
+    c._init_standby_state()
+    c._standby = SimpleNamespace(
+        id="cue-a", enabled=True, post_go="pause", target=None, _target_object=None
+    )
     return c
 
 
@@ -235,6 +240,7 @@ class TestControllerGo:
         assert value["go_mtc_ms"] >= 79253.0 + lead
         assert value["go_mtc_ms"] % 40.0 == 0.0
         assert value["run_seq"] == 7
+        assert (value["cue"], value["next"]) == ("cue-a", "")
 
     def test_a_dead_listener_ships_no_anchor_but_the_lead(self):
         c = _controller()

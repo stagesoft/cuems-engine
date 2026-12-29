@@ -11,6 +11,7 @@ and new get_project_status/unload_project/handle_editor_command dict returns.
 
 from os import environ
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, PropertyMock, patch
 
 import pytest
@@ -21,6 +22,13 @@ def _floor():
     from cuemsengine.cues.go_lead import GO_LEAD_FLOOR_MS
 
     return GO_LEAD_FLOOR_MS
+
+
+def _standby_cue(cue_id="cue-a"):
+    """A lone ``pause`` cue: the standby cue a GO starts, with none behind."""
+    return SimpleNamespace(
+        id=cue_id, enabled=True, post_go="pause", target=None, _target_object=None
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -86,18 +94,28 @@ class TestClearPlaybackState:
             "/engine/status/timecode", 0
         )
 
-    def test_sets_armed_no(self, controller):
+    # 1amfwm7k6dv: armed, the standby cue and "stop the timecode" are decided
+    # by the load, the STOP or the unload in its hold of _standby_lock;
+    # _clear_playback_state, outside the hold, only brings the MTC master to
+    # that decision.
+    def test_a_stop_sets_armed_no(self, controller):
+        controller.set_status("running", "yes")
         controller.set_status("armed", "yes")
-        controller._clear_playback_state()
+        controller.stop_script("stop")
         assert controller.get_status("armed") == "no"
 
-    def test_clears_nextcue(self, controller):
+    def test_an_unload_clears_nextcue(self, controller):
         controller.set_status("nextcue", "some-cue-id")
-        controller._clear_playback_state()
+        controller.unload_project(None)
         assert controller.get_status("nextcue") == ""
 
-    def test_stops_timecode(self, controller):
+    def test_stops_timecode_once_a_stop_is_decided(self, controller):
         with patch.object(controller, "stop_timecode") as mock_stop_tc:
+            controller._clear_playback_state()
+            mock_stop_tc.assert_not_called()
+            with controller._standby_lock:
+                controller._want_timecode("stop")
+            controller._clear_playback_state()
             controller._clear_playback_state()
             mock_stop_tc.assert_called_once()
 
@@ -146,7 +164,10 @@ class TestStopScriptRefactored:
         controller.set_status("running", "yes")
         with patch.object(controller, "_forward_command_to_nodes") as mock_fwd:
             controller.stop_script("stop")
-            mock_fwd.assert_called_once_with("/engine/command/stop", "stop")
+            # 1amfwm7k6dv: the STOP names the standby cue; no script, none.
+            mock_fwd.assert_called_once_with(
+                "/engine/command/stop", "stop", extra={"standby": ""}
+            )
 
     def test_stop_returns_true(self, controller):
         controller.set_status("running", "yes")
@@ -493,6 +514,9 @@ class TestGoScriptAnchor:
     def _armed(self, controller):
         controller.set_status("armed", "yes")
         controller.script = Mock()
+        # 1amfwm7k6dv: a GO starts the controller's standby cue and names it.
+        controller._standby = _standby_cue()
+        controller._load_token = "load-1"
 
     def test_does_not_forward_when_not_armed(self, controller):
         controller.set_status("armed", "no")
@@ -527,7 +551,10 @@ class TestGoScriptAnchor:
                     "go_mtc_ms": ceil_frame(79241.0 + GO_LEAD_FLOOR_MS),
                     "lead_ms": GO_LEAD_FLOOR_MS,
                     "run_seq": controller._run_seq,
+                    "cue": "cue-a",
+                    "next": "",
                 },
+                extra={"load": "load-1"},
             )
 
     def test_forwards_only_run_seq_when_mtc_listener_is_none(self, controller):
@@ -546,7 +573,13 @@ class TestGoScriptAnchor:
             controller.go_script("complex_test")
             mock_fwd.assert_called_once_with(
                 "/engine/command/go",
-                {"run_seq": controller._run_seq, "lead_ms": _floor()},
+                {
+                    "run_seq": controller._run_seq,
+                    "lead_ms": _floor(),
+                    "cue": "cue-a",
+                    "next": "",
+                },
+                extra={"load": "load-1"},
             )
 
     def test_forwards_only_run_seq_for_none_value_without_mtc(self, controller):
@@ -556,7 +589,13 @@ class TestGoScriptAnchor:
             controller.go_script(None)
             mock_fwd.assert_called_once_with(
                 "/engine/command/go",
-                {"run_seq": controller._run_seq, "lead_ms": _floor()},
+                {
+                    "run_seq": controller._run_seq,
+                    "lead_ms": _floor(),
+                    "cue": "cue-a",
+                    "next": "",
+                },
+                extra={"load": "load-1"},
             )
 
     def test_forwards_original_value_when_controller_mtc_is_dead(self, controller):
@@ -574,5 +613,11 @@ class TestGoScriptAnchor:
             controller.go_script(None)
             mock_fwd.assert_called_once_with(
                 "/engine/command/go",
-                {"run_seq": controller._run_seq, "lead_ms": _floor()},
+                {
+                    "run_seq": controller._run_seq,
+                    "lead_ms": _floor(),
+                    "cue": "cue-a",
+                    "next": "",
+                },
+                extra={"load": "load-1"},
             )
