@@ -1506,6 +1506,7 @@ class NodeEngine(BaseEngine):
         # Stop any running cue threads from the previous project first,
         # so they can't interfere with cleanup (same logic as stop_playback).
         CUE_HANDLER.stop_all_cues()
+        self._gradient_cancel_all(f"project {reason}, cues ended")
 
         # DMX: stop following MTC, blackout all universes.
         self._dmx_reset()
@@ -2083,7 +2084,9 @@ class NodeEngine(BaseEngine):
         if action_type == "stop_project" and status == "applied":
             # The authored end of the show (869fhjdq5): tell the controller,
             # which runs its own STOP path. Nothing is stopped locally.
-            self._notify_stop_project(outcome.get("origin_cue_id"))
+            self._notify_stop_project(
+                outcome.get("origin_cue_id"), outcome.get("_run_seq")
+            )
             return
         if action_type in ("enable", "disable") and status == "applied":
             # 1amfwm7k6dv (F4): the handler made the report in the hold that
@@ -2228,10 +2231,12 @@ class NodeEngine(BaseEngine):
         except Exception as e:
             Logger.warning(f"Could not notify cue_enabled: {e}")
 
-    def _notify_stop_project(self, cue_id):
+    def _notify_stop_project(self, cue_id, run_seq):
         """A stop_project ActionCue was revealed on this node (869fhjdq5).
 
-        Send the controller a STATUS op carrying the cue and the current run;
+        Send the controller a STATUS op carrying the cue and ``run_seq``, the
+        run it was revealed in (read with the action, not here: a STOP and a
+        new GO may have come since);
         the controller validates it like a follow message (adopted sender,
         cue in project, running, current run_seq) and runs stop_script, which
         is the operator STOP. Every node reveals every ActionCue, so the
@@ -2260,7 +2265,11 @@ class NodeEngine(BaseEngine):
                 "this node, not sending"
             )
             return
-        run_seq = relay.run_seq
+        if run_seq is not None and run_seq != relay.run_seq:
+            Logger.info(
+                f"stop_project cue {cue_id}: its run ({run_seq}) is over, not sending"
+            )
+            return
         if run_seq is None:
             Logger.info(
                 f"stop_project cue {cue_id}: no run in progress (no GO since the "
@@ -3015,6 +3024,8 @@ class NodeEngine(BaseEngine):
         # Must happen BEFORE blackout/reset so loop_cue threads don't
         # re-push DMX frames or send /visible after cleanup.
         CUE_HANDLER.stop_all_cues()
+        # Again: a fade may have left between the two (1amfwm7pwmh).
+        self._gradient_cancel_all("stop, cues ended")
         # 50 ms: loop_cue polls every 20 ms. 869feynrj D10: stop_all_cues sent
         # /cancelstart to every selfgate player that may follow, and the first
         # disconnect below must not cut its fade: wait max(50 ms, transit +

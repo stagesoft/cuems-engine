@@ -64,7 +64,9 @@ def _setup_section(cue=None):
 # The pass this thread runs (869feynrj): the cue that owns it (a CueList's
 # child plays inside its parent's pass), its go generation, and the reveal's
 # decisions taken under CueHandler._lock (follow committed or not; for a
-# FadeCue, whether this node does the fade). Installed
+# FadeCue, whether this node does the fade), and the STOP/load epoch it was
+# started in (arm_epoch: whatever the thread does belongs to that run,
+# CueHandler.run_over_locked). Installed
 # by CueHandler.go_threaded for the whole pass, so a reader on the same thread
 # (reveal_audioCue, loop_audioCue) compares against THIS pass and not against
 # the cue's attributes, which a newer pass may already have reset.
@@ -72,11 +74,16 @@ _PASS = threading.local()
 
 
 @contextmanager
-def installed_pass(go_gen: int, owner=None):
+def installed_pass(go_gen: int, owner=None, arm_epoch: int | None = None, handler=None):
     """Install the pass context for this thread (see _PASS)."""
     previous = getattr(_PASS, "ctx", None)
     ctx = SimpleNamespace(
-        gen=go_gen, owner=owner, follow_committed=None, fade_here=None
+        gen=go_gen,
+        owner=owner,
+        arm_epoch=arm_epoch,
+        handler=handler,
+        follow_committed=None,
+        fade_here=None,
     )
     _PASS.ctx = ctx
     try:
@@ -88,6 +95,19 @@ def installed_pass(go_gen: int, owner=None):
 def current_pass():
     """The pass context of this thread, or None (tests, direct calls)."""
     return getattr(_PASS, "ctx", None)
+
+
+@contextmanager
+def still_own(cue):
+    """CueHandler.still_own for this thread's pass: the lock held, and
+    whether the cue is still its own. Without a pass (tests, direct calls) it
+    is, and no lock is taken."""
+    handler = getattr(current_pass(), "handler", None)
+    if handler is None:
+        yield True
+        return
+    with handler.still_own(cue) as own:
+        yield own
 
 
 def _skipped(cue) -> None:
@@ -434,9 +454,10 @@ def _audio_ports_ok_at_go(cue, selfgate: bool = False) -> bool:
                 f"Audio cue {cue.id}: its wiring check at arm did not succeed; "
                 "checking and repairing it at GO"
             )
-            cue._wiring_ok = _timed_wiring_check(
-                cue, mixer, player_name, selected_outputs, "GO"
-            )
+            ok = _timed_wiring_check(cue, mixer, player_name, selected_outputs, "GO")
+            with still_own(cue) as own:
+                if own:
+                    cue._wiring_ok = ok
     except Exception as e:
         Logger.warning(f"Could not validate/connect player to mixer: {e}")
     return True
@@ -944,6 +965,13 @@ def reveal_videoCue(cue: VideoCue, mtc, frozen_mtc_ms: float = None):
     Logger.info(f"Video cue {cue.id} revealed: {len(layer_ids)} layer(s) visible")
 
 
+def _start_ack_clock(cue) -> None:
+    """The 1 s in which the player must say it wraps (loop_mode)."""
+    with still_own(cue) as own:
+        if own:
+            cue._wrap_reveal_t = monotonic()
+
+
 @reveal_cue.register
 def reveal_audioCue(cue: AudioCue, mtc, frozen_mtc_ms: float = None):
     if getattr(cue, "_osc", None) is None:
@@ -973,7 +1001,7 @@ def reveal_audioCue(cue: AudioCue, mtc, frozen_mtc_ms: float = None):
                 )
             except Exception as e:
                 Logger.warning(f"reveal_audioCue: /loop failed: {e}")
-            cue._wrap_reveal_t = monotonic()
+            _start_ack_clock(cue)
         Logger.info(
             f"Audio cue {cue.id} revealed: started by itself (follow committed)"
         )
@@ -993,7 +1021,7 @@ def reveal_audioCue(cue: AudioCue, mtc, frozen_mtc_ms: float = None):
             )
         except Exception as e:
             Logger.warning(f"reveal_audioCue: /loop failed: {e}")
-        cue._wrap_reveal_t = monotonic()
+        _start_ack_clock(cue)
     try:
         player = PLAYER_HANDLER.audio_player(cue)
         if loop_mode.player_selfgate(player):

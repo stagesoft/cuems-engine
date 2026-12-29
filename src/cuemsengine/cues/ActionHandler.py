@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from threading import Thread
 from typing import Any, Callable, Literal, Protocol
@@ -79,6 +79,8 @@ class CueOrchestrator(Protocol):
     def fade_target_on(
         self, fade: Cue, start_ms: float | None, mtc: MtcListener
     ) -> bool: ...
+
+    def run_over_locked(self, cue: Cue | None = None) -> bool: ...
 
 
 def _filter_matches(action_type: str, filter_key: frozenset[str]) -> bool:
@@ -423,12 +425,32 @@ def _ready_action_target(action: str, target: Cue, ch: CueOrchestrator) -> dict 
     return None
 
 
+@contextmanager
+def _live_run(ch: CueOrchestrator):
+    """Holds the cue handler's lock; yields False when a STOP or a load has
+    ended the run the action belongs to (CueHandler.run_over_locked, the
+    rule): the action does nothing then. Not reentrant."""
+    lock = getattr(ch, "_lock", None)
+    over = getattr(ch, "run_over_locked", None)
+    with lock if lock is not None else nullcontext():
+        yield not (callable(over) and over() is True)
+
+
+def _run_is_over(action: str, target_id: str | None) -> dict:
+    return ActionHandler._action_result(
+        "rejected", action, target_id, "A STOP or a load ended its run"
+    )
+
+
 def _arm_in_background(target: Cue, ch: CueOrchestrator, action: str) -> None:
     """go_to's arm, off the action's step (D34). Never raises."""
+    # The run it is asked in: a STOP on the way wins.
+    epoch = getattr(current_pass(), "arm_epoch", None)
+    guard = {} if epoch is None else {"epoch": epoch}
 
     def run():
         try:
-            ch.arm(target, init=True)
+            ch.arm(target, init=True, **guard)
         except Exception as exc:
             Logger.error(f"{action}: arming {target.id} failed: {exc}")
 
@@ -495,7 +517,7 @@ def _cancel_chain_behind(
         )
 
 
-def _flag_stop(ch: CueOrchestrator, target: Cue, action: str) -> bool:
+def _flag_stop(ch: CueOrchestrator, target: Cue, action: str) -> bool | None:
     """Set a stop / pause / fade_out action's flags on its target (869feynrj
     S0-8): under the cue handler's lock, with the ``/cancelstart`` its player
     needs in the same section (§4.3); the lock is released before the caller
@@ -505,9 +527,11 @@ def _flag_stop(ch: CueOrchestrator, target: Cue, action: str) -> bool:
     fades and the disarm's disconnect waits for it. A pending start:
     ``cancel``. fade_out never disarms and leaves a playing target sounding
     (today's behaviour), so only a pending start is cancelled. Returns False,
-    changing nothing, when stop / pause find the target already stopped."""
-    lock = getattr(ch, "_lock", None)
-    with lock if lock is not None else nullcontext():
+    changing nothing, when stop / pause find the target already stopped, and
+    None when the action's own run is over."""
+    with _live_run(ch) as alive:
+        if not alive:
+            return None
         if action != "fade_out" and getattr(target, "_stop_requested", False):
             return False
         revealed = getattr(target, "_revealed", False)
@@ -530,7 +554,10 @@ def _handle_pause(
     frozen_mtc_ms: float | None = None,
 ) -> dict:
     target_id = target.id
-    if not _flag_stop(ch, target, "pause"):
+    flagged = _flag_stop(ch, target, "pause")
+    if flagged is None:
+        return _run_is_over("pause", target_id)
+    if not flagged:
         return ActionHandler._action_result(
             "applied_no_change", "pause", target_id, "Already stopped/paused"
         )
@@ -551,7 +578,10 @@ def _handle_stop(
     frozen_mtc_ms: float | None = None,
 ) -> dict:
     target_id = target.id
-    if not _flag_stop(ch, target, "stop"):
+    flagged = _flag_stop(ch, target, "stop")
+    if flagged is None:
+        return _run_is_over("stop", target_id)
+    if not flagged:
         return ActionHandler._action_result(
             "applied_no_change", "stop", target_id, "Already stopped"
         )
@@ -580,7 +610,9 @@ def _action_instant(action_cue: Any, mtc: MtcListener, frozen_mtc_ms) -> float:
         return 0.0
 
 
-def _toggle(action: str, action_cue: Any, target: Cue, mtc, frozen_mtc_ms) -> dict:
+def _toggle(
+    action: str, action_cue: Any, target: Cue, mtc, frozen_mtc_ms, ch=None
+) -> dict:
     """An enable / disable ActionCue (1amfwm7jnqf, D31 d, S72): it writes the
     flag at its start on every node, after the UI toggles that count there
     and before the others, which keep the last word
@@ -597,7 +629,10 @@ def _toggle(action: str, action_cue: Any, target: Cue, mtc, frozen_mtc_ms) -> di
     # hold of the flag lock, so a UI toggle is wholly before this action or
     # wholly after it, and the report says what THIS write left. Nothing
     # waits in the hold: chain_pass code and a log line only.
-    with chain_pass._FLAG_LOCK:
+    # CueHandler._lock first, then the flag lock, as stop_all_cues takes them.
+    with _live_run(ch) as alive, chain_pass._FLAG_LOCK:
+        if not alive:
+            return _run_is_over(action, target_id)
         before = chain_pass.cue_enabled(target)
         live = chain_pass.action_toggle(target, value, instant, root, place)
         report = (
@@ -629,7 +664,7 @@ def _handle_enable(
     # A flag write. The arm/pre-load side effect for the newly enabled cue
     # (async ReArm, retake) lives in NodeEngine._action_result_sink, which
     # reacts to this handler's 'applied' outcome.
-    return _toggle("enable", action_cue, target, mtc, frozen_mtc_ms)
+    return _toggle("enable", action_cue, target, mtc, frozen_mtc_ms, ch)
 
 
 def _handle_disable(
@@ -641,7 +676,7 @@ def _handle_disable(
 ) -> dict:
     # A flag write. The disarm-if-idle / retake side effect lives in
     # NodeEngine._action_result_sink (guarded by the cue's _playing flag).
-    return _toggle("disable", action_cue, target, mtc, frozen_mtc_ms)
+    return _toggle("disable", action_cue, target, mtc, frozen_mtc_ms, ch)
 
 
 def _handle_fade_in(
@@ -679,7 +714,8 @@ def _handle_fade_out(
     # are not cleaned up. Fix when implementing real fade behavior.
     Logger.info("fade_out treated as stop (fade envelope not yet implemented)")
     target_id = target.id
-    _flag_stop(ch, target, "fade_out")
+    if _flag_stop(ch, target, "fade_out") is None:
+        return _run_is_over("fade_out", target_id)
     _cancel_chain_behind(ch, target, "fade_out", until=_action_cue)
     # Design §5: a stop decides here; what waits for it may go (stops due
     # together still fall together, before the sleep and the disarm).
@@ -724,9 +760,16 @@ def _handle_stop_project(
     nodes re-armed. The origin cue id travels in the outcome so the sink and
     the controller can name the cue.
     """
-    return ActionHandler._action_result(
-        "applied", "stop_project", None, origin_cue_id=str(action_cue.id)
-    )
+    with _live_run(ch) as alive:
+        if not alive:
+            return _run_is_over("stop_project", None)
+        out = ActionHandler._action_result(
+            "applied", "stop_project", None, origin_cue_id=str(action_cue.id)
+        )
+        # The run it ends, private to this process: the message leaves after
+        # this hold, and must not name a run begun since (1amfwm7pwmh).
+        out["_run_seq"] = getattr(getattr(ch, "_follow", None), "run_seq", None)
+        return out
 
 
 def _handle_fade_action(
@@ -791,45 +834,50 @@ def _handle_fade_action(
             "failed", "fade_action", target_id, str(exc)
         )
 
-    # Dispatch ALL entries before mutating anything. If any OSC send fails the
-    # target / FadeCue state must remain unchanged. Failure of one layer aborts
-    # the rest — the partial dispatch will be cleared by the next cancel_all
-    # (project stop or load).
-    for entry in payloads:
-        entry_motion_id = entry.pop("motion_id")
-        try:
-            gradient_client.send_fade(
-                motion_id=entry_motion_id,
-                osc_host="127.0.0.1",
-                osc_port=entry["osc_port"],
-                osc_path=entry["osc_path"],
-                start_value=entry["start_value"],
-                end_value=entry["end_value"],
-                start_mtc_ms=entry["start_mtc_ms"],
-                duration_ms=entry["duration_ms"],
-                curve_type=entry["curve_type"],
-                curve_params_json="{}",
-            )
-        except Exception as exc:
-            Logger.error(
-                f"FadeCue {motion_id}: OSC dispatch to gradient-motiond"
-                f"failed "
-                f"(target={target_id} motion_id={entry_motion_id} "
-                f"osc={entry['osc_path']}): {exc}"
-            )
-            return ActionHandler._action_result(
-                "failed",
-                "fade_action",
-                target_id,
-                f"OSC dispatch failed: {exc}",
-            )
+    # In one hold of the cue handler's lock: a STOP cancels every fade once it
+    # has ended the run, so a fade leaves before that or not at all.
+    with _live_run(ch) as alive:
+        if not alive:
+            return _run_is_over("fade_action", target_id)
+        # Dispatch ALL entries before mutating anything. If any OSC send fails the
+        # target / FadeCue state must remain unchanged. Failure of one layer aborts
+        # the rest — the partial dispatch will be cleared by the next cancel_all
+        # (project stop or load).
+        for entry in payloads:
+            entry_motion_id = entry.pop("motion_id")
+            try:
+                gradient_client.send_fade(
+                    motion_id=entry_motion_id,
+                    osc_host="127.0.0.1",
+                    osc_port=entry["osc_port"],
+                    osc_path=entry["osc_path"],
+                    start_value=entry["start_value"],
+                    end_value=entry["end_value"],
+                    start_mtc_ms=entry["start_mtc_ms"],
+                    duration_ms=entry["duration_ms"],
+                    curve_type=entry["curve_type"],
+                    curve_params_json="{}",
+                )
+            except Exception as exc:
+                Logger.error(
+                    f"FadeCue {motion_id}: OSC dispatch to gradient-motiond"
+                    f"failed "
+                    f"(target={target_id} motion_id={entry_motion_id} "
+                    f"osc={entry['osc_path']}): {exc}"
+                )
+                return ActionHandler._action_result(
+                    "failed",
+                    "fade_action",
+                    target_id,
+                    f"OSC dispatch failed: {exc}",
+                )
 
-    # Record each fade's end_value engine-side (NO OSC push — set_value would
-    # jump the player to the final level instantly): gradient-motiond drives
-    # the player directly, so the client mirror never sees the fade. Without
-    # this, the next fade's start_value reads the pre-fade level.
-    for entry in payloads:
-        target._osc.record_value(entry["osc_path"], entry["end_value"])
+        # Record each fade's end_value engine-side (NO OSC push — set_value would
+        # jump the player to the final level instantly): gradient-motiond drives
+        # the player directly, so the client mirror never sees the fade. Without
+        # this, the next fade's start_value reads the pre-fade level.
+        for entry in payloads:
+            target._osc.record_value(entry["osc_path"], entry["end_value"])
 
     Logger.info(
         f"FadeCue {motion_id}: dispatched {len(payloads)} start_fade(s) "

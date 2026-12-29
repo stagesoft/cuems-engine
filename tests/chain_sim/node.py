@@ -575,6 +575,9 @@ class SimNode:
                 ch.add_armed_cue(cue)
 
         def disarm(cue, reason="unspecified"):
+            with ch._lock:  # as CueHandler._release_cue
+                if ch.run_over_locked(cue if reason == "cue_end" else None):
+                    return False
             cue.loaded = False
             try:
                 ch.remove_armed_cue(cue)
@@ -636,7 +639,7 @@ class SimNode:
         node._gradient_cancel_all = lambda *a, **k: None
         node._test_cancel_at = lambda *a, **k: None
 
-        def notify_stop_project(cid):
+        def notify_stop_project(cid, run_seq):
             me.outbox.append(("stop_project", str(cid)))
 
         node._notify_stop_project = notify_stop_project
