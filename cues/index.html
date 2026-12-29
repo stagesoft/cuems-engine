@@ -517,6 +517,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#cuemsengine.cues.ActionHandler.public_outcome" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        public_outcome
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#cuemsengine.cues.CueHandler" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1544,6 +1555,17 @@
     <span class="md-ellipsis">
       
         CueOrchestrator
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cuemsengine.cues.ActionHandler.public_outcome" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        public_outcome
       
     </span>
   </a>
@@ -2828,7 +2850,7 @@
                 <span class="n">action</span><span class="o">=</span><span class="n">ActionType</span><span class="o">.</span><span class="n">UPDATE</span><span class="p">,</span>
                 <span class="n">sender</span><span class="o">=</span><span class="n">ct</span><span class="o">.</span><span class="n">node_id</span><span class="p">,</span>
                 <span class="n">target</span><span class="o">=</span><span class="s2">"action_cue_outcome"</span><span class="p">,</span>
-                <span class="n">data</span><span class="o">=</span><span class="nb">dict</span><span class="p">(</span><span class="n">outcome</span><span class="p">),</span>
+                <span class="n">data</span><span class="o">=</span><span class="n">public_outcome</span><span class="p">(</span><span class="n">outcome</span><span class="p">),</span>
             <span class="p">)</span>
             <span class="n">ct</span><span class="o">.</span><span class="n">send_operation</span><span class="p">(</span><span class="n">op</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mf">0.1</span><span class="p">)</span>
         <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
@@ -3377,6 +3399,36 @@ filter).</p>
 
 </div>
 
+
+<div class="doc doc-object doc-function">
+
+
+<h2 id="cuemsengine.cues.ActionHandler.public_outcome" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">public_outcome</span><span class="p">(</span><span class="n">outcome</span><span class="p">)</span></code>
+
+</h2>
+
+
+    <div class="doc doc-contents ">
+
+        <p>An outcome as it goes on the bus: without the keys that are private
+to this process (they start with "_" and hold objects).</p>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>src/cuemsengine/cues/ActionHandler.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">392</span>
+<span class="normal">393</span>
+<span class="normal">394</span>
+<span class="normal">395</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">public_outcome</span><span class="p">(</span><span class="n">outcome</span><span class="p">:</span> <span class="nb">dict</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""An outcome as it goes on the bus: without the keys that are private</span>
+<span class="sd">    to this process (they start with "_" and hold objects)."""</span>
+    <span class="k">return</span> <span class="p">{</span><span class="n">k</span><span class="p">:</span> <span class="n">v</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">outcome</span><span class="o">.</span><span class="n">items</span><span class="p">()</span> <span class="k">if</span> <span class="ow">not</span> <span class="nb">str</span><span class="p">(</span><span class="n">k</span><span class="p">)</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"_"</span><span class="p">)}</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
 
 
 
@@ -7579,7 +7631,24 @@ Thread-safe: internal state mutations are guarded by a Lock.</p>
 <span class="normal">4319</span>
 <span class="normal">4320</span>
 <span class="normal">4321</span>
-<span class="normal">4322</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">CueHandler</span><span class="p">:</span>
+<span class="normal">4322</span>
+<span class="normal">4323</span>
+<span class="normal">4324</span>
+<span class="normal">4325</span>
+<span class="normal">4326</span>
+<span class="normal">4327</span>
+<span class="normal">4328</span>
+<span class="normal">4329</span>
+<span class="normal">4330</span>
+<span class="normal">4331</span>
+<span class="normal">4332</span>
+<span class="normal">4333</span>
+<span class="normal">4334</span>
+<span class="normal">4335</span>
+<span class="normal">4336</span>
+<span class="normal">4337</span>
+<span class="normal">4338</span>
+<span class="normal">4339</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">CueHandler</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Singleton class responsible for handling Cue objects.</span>
 
@@ -10560,8 +10629,12 @@ Thread-safe: internal state mutations are guarded by a Lock.</p>
             <span class="ow">and</span> <span class="n">pass_</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
             <span class="ow">and</span> <span class="n">cue</span><span class="o">.</span><span class="n">post_go</span> <span class="o">==</span> <span class="s2">"go"</span>
             <span class="ow">and</span> <span class="ow">not</span> <span class="n">cue</span><span class="o">.</span><span class="n">_stop_requested</span>
-            <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">cue</span><span class="p">,</span> <span class="s2">"_go_generation"</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="o">==</span> <span class="n">go_gen</span>
+            <span class="ow">and</span> <span class="p">(</span>
+                <span class="nb">getattr</span><span class="p">(</span><span class="n">cue</span><span class="p">,</span> <span class="s2">"_go_generation"</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="o">==</span> <span class="n">go_gen</span>
+                <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dispatched_in</span><span class="p">(</span><span class="n">cue</span><span class="p">,</span> <span class="n">pass_</span><span class="p">)</span>
+            <span class="p">)</span>
         <span class="p">):</span>
+            <span class="n">handed_on</span> <span class="o">=</span> <span class="kc">False</span>
             <span class="k">try</span><span class="p">:</span>
                 <span class="c1"># THIS node's next cue of the pass's layout, enabled or not,</span>
                 <span class="c1"># at its own arrival (Design §1).</span>
@@ -10580,10 +10653,17 @@ Thread-safe: internal state mutations are guarded by a Lock.</p>
                             <span class="n">pass_</span><span class="o">=</span><span class="n">pass_</span><span class="p">,</span>
                             <span class="n">arm_epoch</span><span class="o">=</span><span class="n">arm_epoch</span><span class="p">,</span>
                         <span class="p">)</span>
+                    <span class="n">handed_on</span> <span class="o">=</span> <span class="n">post_go_thread</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dispatched_in</span><span class="p">(</span>
+                        <span class="n">next_cue</span><span class="p">,</span> <span class="n">pass_</span>
+                    <span class="p">)</span>
             <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
                 <span class="c1"># The chain is downstream work; losing it must not cost THIS</span>
                 <span class="c1"># cue its own reveal.</span>
                 <span class="n">Logger</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Chain dispatch from cue </span><span class="si">{</span><span class="n">cue</span><span class="o">.</span><span class="n">id</span><span class="si">}</span><span class="s2"> failed: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">handed_on</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_release_held_steps</span><span class="p">(</span><span class="n">cue</span><span class="p">,</span> <span class="n">pass_</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="n">unroll</span> <span class="ow">and</span> <span class="n">pass_</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">cue</span><span class="o">.</span><span class="n">post_go</span> <span class="o">==</span> <span class="s2">"go"</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_release_held_steps</span><span class="p">(</span><span class="n">cue</span><span class="p">,</span> <span class="n">pass_</span><span class="p">)</span>
 
         <span class="c1"># A silent thread (Design §2): an audio or video cue disabled at its</span>
         <span class="c1"># dispatch. It keeps its place, its waits and its post_go; it sets</span>
@@ -11317,6 +11397,12 @@ Thread-safe: internal state mutations are guarded by a Lock.</p>
         <span class="k">if</span> <span class="n">arrival</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span> <span class="ow">not</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">cue</span><span class="p">,</span> <span class="s2">"enabled"</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>
         <span class="k">return</span> <span class="ow">not</span> <span class="n">CueHandler</span><span class="o">.</span><span class="n">_common</span><span class="p">(</span><span class="n">cue</span><span class="p">,</span> <span class="n">arrival</span> <span class="o">+</span> <span class="n">cue</span><span class="o">.</span><span class="n">prewait</span><span class="o">.</span><span class="n">milliseconds_exact</span><span class="p">)</span>
+
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_dispatched_in</span><span class="p">(</span><span class="n">cue</span><span class="p">:</span> <span class="n">Cue</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="k">return</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">cue</span><span class="p">,</span> <span class="s2">"_pass"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="n">p</span> <span class="ow">and</span> <span class="p">(</span>
+            <span class="nb">getattr</span><span class="p">(</span><span class="n">cue</span><span class="p">,</span> <span class="s2">"_go_epoch"</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="o">==</span> <span class="n">p</span><span class="o">.</span><span class="n">epoch</span>
+        <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_release_held_steps</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cue</span><span class="p">:</span> <span class="n">Cue</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""The cues behind a stop_project that holds them back do nothing in</span>
@@ -13034,24 +13120,7 @@ also queues the restore after a guarded <code>cue_end</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/cues/CueHandler.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4156</span>
-<span class="normal">4157</span>
-<span class="normal">4158</span>
-<span class="normal">4159</span>
-<span class="normal">4160</span>
-<span class="normal">4161</span>
-<span class="normal">4162</span>
-<span class="normal">4163</span>
-<span class="normal">4164</span>
-<span class="normal">4165</span>
-<span class="normal">4166</span>
-<span class="normal">4167</span>
-<span class="normal">4168</span>
-<span class="normal">4169</span>
-<span class="normal">4170</span>
-<span class="normal">4171</span>
-<span class="normal">4172</span>
-<span class="normal">4173</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4173</span>
 <span class="normal">4174</span>
 <span class="normal">4175</span>
 <span class="normal">4176</span>
@@ -13066,7 +13135,24 @@ also queues the restore after a guarded <code>cue_end</code>.</p>
 <span class="normal">4185</span>
 <span class="normal">4186</span>
 <span class="normal">4187</span>
-<span class="normal">4188</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">disarm_if_unchanged</span><span class="p">(</span>
+<span class="normal">4188</span>
+<span class="normal">4189</span>
+<span class="normal">4190</span>
+<span class="normal">4191</span>
+<span class="normal">4192</span>
+<span class="normal">4193</span>
+<span class="normal">4194</span>
+<span class="normal">4195</span>
+<span class="normal">4196</span>
+<span class="normal">4197</span>
+<span class="normal">4198</span>
+<span class="normal">4199</span>
+<span class="normal">4200</span>
+<span class="normal">4201</span>
+<span class="normal">4202</span>
+<span class="normal">4203</span>
+<span class="normal">4204</span>
+<span class="normal">4205</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">disarm_if_unchanged</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">cue</span><span class="p">:</span> <span class="n">Cue</span><span class="p">,</span>
     <span class="n">gen</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
@@ -13121,18 +13207,18 @@ also queues the restore after a guarded <code>cue_end</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/cues/CueHandler.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4203</span>
-<span class="normal">4204</span>
-<span class="normal">4205</span>
-<span class="normal">4206</span>
-<span class="normal">4207</span>
-<span class="normal">4208</span>
-<span class="normal">4209</span>
-<span class="normal">4210</span>
-<span class="normal">4211</span>
-<span class="normal">4212</span>
-<span class="normal">4213</span>
-<span class="normal">4214</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">execute_action</span><span class="p">(</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4220</span>
+<span class="normal">4221</span>
+<span class="normal">4222</span>
+<span class="normal">4223</span>
+<span class="normal">4224</span>
+<span class="normal">4225</span>
+<span class="normal">4226</span>
+<span class="normal">4227</span>
+<span class="normal">4228</span>
+<span class="normal">4229</span>
+<span class="normal">4230</span>
+<span class="normal">4231</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">execute_action</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">cue</span><span class="p">:</span> <span class="n">ActionCue</span><span class="p">,</span>
     <span class="n">mtc</span><span class="p">:</span> <span class="n">MtcListener</span><span class="p">,</span>
@@ -13281,13 +13367,13 @@ raises.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/cues/CueHandler.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4316</span>
-<span class="normal">4317</span>
-<span class="normal">4318</span>
-<span class="normal">4319</span>
-<span class="normal">4320</span>
-<span class="normal">4321</span>
-<span class="normal">4322</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_armed_cue_by_id</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cue_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Cue</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4333</span>
+<span class="normal">4334</span>
+<span class="normal">4335</span>
+<span class="normal">4336</span>
+<span class="normal">4337</span>
+<span class="normal">4338</span>
+<span class="normal">4339</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_armed_cue_by_id</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cue_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Cue</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Returns the armed cue with the given uuid string."""</span>
     <span class="k">with</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lock</span><span class="p">:</span>
         <span class="k">for</span> <span class="n">cue</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_armed_cues</span><span class="p">:</span>
@@ -14804,21 +14890,21 @@ line, the same on every node.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/cues/CueHandler.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4216</span>
-<span class="normal">4217</span>
-<span class="normal">4218</span>
-<span class="normal">4219</span>
-<span class="normal">4220</span>
-<span class="normal">4221</span>
-<span class="normal">4222</span>
-<span class="normal">4223</span>
-<span class="normal">4224</span>
-<span class="normal">4225</span>
-<span class="normal">4226</span>
-<span class="normal">4227</span>
-<span class="normal">4228</span>
-<span class="normal">4229</span>
-<span class="normal">4230</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">register_action_hook</span><span class="p">(</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4233</span>
+<span class="normal">4234</span>
+<span class="normal">4235</span>
+<span class="normal">4236</span>
+<span class="normal">4237</span>
+<span class="normal">4238</span>
+<span class="normal">4239</span>
+<span class="normal">4240</span>
+<span class="normal">4241</span>
+<span class="normal">4242</span>
+<span class="normal">4243</span>
+<span class="normal">4244</span>
+<span class="normal">4245</span>
+<span class="normal">4246</span>
+<span class="normal">4247</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">register_action_hook</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">phase</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
     <span class="n">fn</span><span class="p">,</span>
@@ -15110,24 +15196,7 @@ instant of every relayed follow that waits. Never raises.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/cues/CueHandler.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4236</span>
-<span class="normal">4237</span>
-<span class="normal">4238</span>
-<span class="normal">4239</span>
-<span class="normal">4240</span>
-<span class="normal">4241</span>
-<span class="normal">4242</span>
-<span class="normal">4243</span>
-<span class="normal">4244</span>
-<span class="normal">4245</span>
-<span class="normal">4246</span>
-<span class="normal">4247</span>
-<span class="normal">4248</span>
-<span class="normal">4249</span>
-<span class="normal">4250</span>
-<span class="normal">4251</span>
-<span class="normal">4252</span>
-<span class="normal">4253</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4253</span>
 <span class="normal">4254</span>
 <span class="normal">4255</span>
 <span class="normal">4256</span>
@@ -15160,7 +15229,24 @@ instant of every relayed follow that waits. Never raises.</p>
 <span class="normal">4283</span>
 <span class="normal">4284</span>
 <span class="normal">4285</span>
-<span class="normal">4286</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">route_audio_message</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">value</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">4286</span>
+<span class="normal">4287</span>
+<span class="normal">4288</span>
+<span class="normal">4289</span>
+<span class="normal">4290</span>
+<span class="normal">4291</span>
+<span class="normal">4292</span>
+<span class="normal">4293</span>
+<span class="normal">4294</span>
+<span class="normal">4295</span>
+<span class="normal">4296</span>
+<span class="normal">4297</span>
+<span class="normal">4298</span>
+<span class="normal">4299</span>
+<span class="normal">4300</span>
+<span class="normal">4301</span>
+<span class="normal">4302</span>
+<span class="normal">4303</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">route_audio_message</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">value</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Route audio OSCQuery message to the appropriate handler.</span>
 
 <span class="sd">    Args:</span>
@@ -15279,24 +15365,7 @@ instant of every relayed follow that waits. Never raises.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/cues/CueHandler.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4288</span>
-<span class="normal">4289</span>
-<span class="normal">4290</span>
-<span class="normal">4291</span>
-<span class="normal">4292</span>
-<span class="normal">4293</span>
-<span class="normal">4294</span>
-<span class="normal">4295</span>
-<span class="normal">4296</span>
-<span class="normal">4297</span>
-<span class="normal">4298</span>
-<span class="normal">4299</span>
-<span class="normal">4300</span>
-<span class="normal">4301</span>
-<span class="normal">4302</span>
-<span class="normal">4303</span>
-<span class="normal">4304</span>
-<span class="normal">4305</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4305</span>
 <span class="normal">4306</span>
 <span class="normal">4307</span>
 <span class="normal">4308</span>
@@ -15305,7 +15374,24 @@ instant of every relayed follow that waits. Never raises.</p>
 <span class="normal">4311</span>
 <span class="normal">4312</span>
 <span class="normal">4313</span>
-<span class="normal">4314</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">route_dmx_message</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">value</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">4314</span>
+<span class="normal">4315</span>
+<span class="normal">4316</span>
+<span class="normal">4317</span>
+<span class="normal">4318</span>
+<span class="normal">4319</span>
+<span class="normal">4320</span>
+<span class="normal">4321</span>
+<span class="normal">4322</span>
+<span class="normal">4323</span>
+<span class="normal">4324</span>
+<span class="normal">4325</span>
+<span class="normal">4326</span>
+<span class="normal">4327</span>
+<span class="normal">4328</span>
+<span class="normal">4329</span>
+<span class="normal">4330</span>
+<span class="normal">4331</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">route_dmx_message</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">value</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Route DMX OSCQuery message to the DMX player.</span>
 
 <span class="sd">    Args:</span>
@@ -15589,24 +15675,7 @@ guarded again (disarm_if_unchanged).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/cues/CueHandler.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4097</span>
-<span class="normal">4098</span>
-<span class="normal">4099</span>
-<span class="normal">4100</span>
-<span class="normal">4101</span>
-<span class="normal">4102</span>
-<span class="normal">4103</span>
-<span class="normal">4104</span>
-<span class="normal">4105</span>
-<span class="normal">4106</span>
-<span class="normal">4107</span>
-<span class="normal">4108</span>
-<span class="normal">4109</span>
-<span class="normal">4110</span>
-<span class="normal">4111</span>
-<span class="normal">4112</span>
-<span class="normal">4113</span>
-<span class="normal">4114</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4114</span>
 <span class="normal">4115</span>
 <span class="normal">4116</span>
 <span class="normal">4117</span>
@@ -15646,7 +15715,24 @@ guarded again (disarm_if_unchanged).</p>
 <span class="normal">4151</span>
 <span class="normal">4152</span>
 <span class="normal">4153</span>
-<span class="normal">4154</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">stop_dispatched_follow</span><span class="p">(</span>
+<span class="normal">4154</span>
+<span class="normal">4155</span>
+<span class="normal">4156</span>
+<span class="normal">4157</span>
+<span class="normal">4158</span>
+<span class="normal">4159</span>
+<span class="normal">4160</span>
+<span class="normal">4161</span>
+<span class="normal">4162</span>
+<span class="normal">4163</span>
+<span class="normal">4164</span>
+<span class="normal">4165</span>
+<span class="normal">4166</span>
+<span class="normal">4167</span>
+<span class="normal">4168</span>
+<span class="normal">4169</span>
+<span class="normal">4170</span>
+<span class="normal">4171</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">stop_dispatched_follow</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">cue</span><span class="p">:</span> <span class="n">Cue</span><span class="p">,</span>
     <span class="n">gen</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
@@ -15729,24 +15815,7 @@ S63).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/cues/CueHandler.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3932</span>
-<span class="normal">3933</span>
-<span class="normal">3934</span>
-<span class="normal">3935</span>
-<span class="normal">3936</span>
-<span class="normal">3937</span>
-<span class="normal">3938</span>
-<span class="normal">3939</span>
-<span class="normal">3940</span>
-<span class="normal">3941</span>
-<span class="normal">3942</span>
-<span class="normal">3943</span>
-<span class="normal">3944</span>
-<span class="normal">3945</span>
-<span class="normal">3946</span>
-<span class="normal">3947</span>
-<span class="normal">3948</span>
-<span class="normal">3949</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3949</span>
 <span class="normal">3950</span>
 <span class="normal">3951</span>
 <span class="normal">3952</span>
@@ -15760,7 +15829,24 @@ S63).</p>
 <span class="normal">3960</span>
 <span class="normal">3961</span>
 <span class="normal">3962</span>
-<span class="normal">3963</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">stop_project_toggled</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cue</span><span class="p">:</span> <span class="n">Cue</span><span class="p">,</span> <span class="n">mtc</span><span class="p">:</span> <span class="n">MtcListener</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">3963</span>
+<span class="normal">3964</span>
+<span class="normal">3965</span>
+<span class="normal">3966</span>
+<span class="normal">3967</span>
+<span class="normal">3968</span>
+<span class="normal">3969</span>
+<span class="normal">3970</span>
+<span class="normal">3971</span>
+<span class="normal">3972</span>
+<span class="normal">3973</span>
+<span class="normal">3974</span>
+<span class="normal">3975</span>
+<span class="normal">3976</span>
+<span class="normal">3977</span>
+<span class="normal">3978</span>
+<span class="normal">3979</span>
+<span class="normal">3980</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">stop_project_toggled</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cue</span><span class="p">:</span> <span class="n">Cue</span><span class="p">,</span> <span class="n">mtc</span><span class="p">:</span> <span class="n">MtcListener</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""A toggle of a stop_project cue its pass holds, before its start</span>
 <span class="sd">    (Design §2): disabled, it hands on to the cues behind it at their</span>
 <span class="sd">    places (S16); enabled, it cancels them (the stop walk from itself,</span>
@@ -15878,13 +15964,13 @@ worker, join it for at most <code>timeout</code> seconds.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/cues/CueHandler.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4190</span>
-<span class="normal">4191</span>
-<span class="normal">4192</span>
-<span class="normal">4193</span>
-<span class="normal">4194</span>
-<span class="normal">4195</span>
-<span class="normal">4196</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">wait_for_cue</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">thread</span><span class="p">:</span> <span class="n">Thread</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4207</span>
+<span class="normal">4208</span>
+<span class="normal">4209</span>
+<span class="normal">4210</span>
+<span class="normal">4211</span>
+<span class="normal">4212</span>
+<span class="normal">4213</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">wait_for_cue</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">thread</span><span class="p">:</span> <span class="n">Thread</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Waits for a cue to finish."""</span>
     <span class="n">Logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Waiting for </span><span class="si">{</span><span class="n">thread</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2"> to finish"</span><span class="p">)</span>
     <span class="k">while</span> <span class="n">thread</span><span class="o">.</span><span class="n">is_alive</span><span class="p">():</span>
