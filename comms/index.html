@@ -6391,12 +6391,12 @@ controller's optimistic populate.</p>
 
               <details class="mkdocstrings-source">
                 <summary>Source code in <code>src/cuemsengine/comms/NodesHub.py</code></summary>
-                <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">14</span>
-<span class="normal">15</span>
+                <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">15</span>
 <span class="normal">16</span>
 <span class="normal">17</span>
 <span class="normal">18</span>
-<span class="normal">19</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">ActionType</span><span class="p">(</span><span class="n">Enum</span><span class="p">):</span>
+<span class="normal">19</span>
+<span class="normal">20</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">ActionType</span><span class="p">(</span><span class="n">Enum</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""The type of action to be performed."""</span>
 
     <span class="n">ADD</span> <span class="o">=</span> <span class="s2">"add"</span>
@@ -6456,8 +6456,7 @@ controller's optimistic populate.</p>
 
               <details class="mkdocstrings-source">
                 <summary>Source code in <code>src/cuemsengine/comms/NodesHub.py</code></summary>
-                <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">31</span>
-<span class="normal">32</span>
+                <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">32</span>
 <span class="normal">33</span>
 <span class="normal">34</span>
 <span class="normal">35</span>
@@ -6504,7 +6503,8 @@ controller's optimistic populate.</p>
 <span class="normal">76</span>
 <span class="normal">77</span>
 <span class="normal">78</span>
-<span class="normal">79</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@dataclass</span>
+<span class="normal">79</span>
+<span class="normal">80</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@dataclass</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">NodeOperation</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Represents an operation to be performed from/to a node."""</span>
 
@@ -6590,8 +6590,7 @@ Uses sender from message data (node_id) rather than NNG address.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/comms/NodesHub.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">50</span>
-<span class="normal">51</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">51</span>
 <span class="normal">52</span>
 <span class="normal">53</span>
 <span class="normal">54</span>
@@ -6602,7 +6601,8 @@ Uses sender from message data (node_id) rather than NNG address.</p>
 <span class="normal">59</span>
 <span class="normal">60</span>
 <span class="normal">61</span>
-<span class="normal">62</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@staticmethod</span>
+<span class="normal">62</span>
+<span class="normal">63</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@staticmethod</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">from_message</span><span class="p">(</span><span class="n">message</span><span class="p">:</span> <span class="n">Message</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Create a NodeOperation from a message.</span>
@@ -6660,8 +6660,7 @@ This class handles transmission only - storage is left to the user.</p>
 
               <details class="mkdocstrings-source">
                 <summary>Source code in <code>src/cuemsengine/comms/NodesHub.py</code></summary>
-                <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 82</span>
-<span class="normal"> 83</span>
+                <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 83</span>
 <span class="normal"> 84</span>
 <span class="normal"> 85</span>
 <span class="normal"> 86</span>
@@ -6753,7 +6752,41 @@ This class handles transmission only - storage is left to the user.</p>
 <span class="normal">172</span>
 <span class="normal">173</span>
 <span class="normal">174</span>
-<span class="normal">175</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">NodesHub</span><span class="p">(</span><span class="n">NngBusHub</span><span class="p">):</span>
+<span class="normal">175</span>
+<span class="normal">176</span>
+<span class="normal">177</span>
+<span class="normal">178</span>
+<span class="normal">179</span>
+<span class="normal">180</span>
+<span class="normal">181</span>
+<span class="normal">182</span>
+<span class="normal">183</span>
+<span class="normal">184</span>
+<span class="normal">185</span>
+<span class="normal">186</span>
+<span class="normal">187</span>
+<span class="normal">188</span>
+<span class="normal">189</span>
+<span class="normal">190</span>
+<span class="normal">191</span>
+<span class="normal">192</span>
+<span class="normal">193</span>
+<span class="normal">194</span>
+<span class="normal">195</span>
+<span class="normal">196</span>
+<span class="normal">197</span>
+<span class="normal">198</span>
+<span class="normal">199</span>
+<span class="normal">200</span>
+<span class="normal">201</span>
+<span class="normal">202</span>
+<span class="normal">203</span>
+<span class="normal">204</span>
+<span class="normal">205</span>
+<span class="normal">206</span>
+<span class="normal">207</span>
+<span class="normal">208</span>
+<span class="normal">209</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">NodesHub</span><span class="p">(</span><span class="n">NngBusHub</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Extension of NngBusHub for transmitting pyossia player node structures.</span>
 
@@ -6761,6 +6794,11 @@ This class handles transmission only - storage is left to the user.</p>
 <span class="sd">    Players are transmitted one by one as they become available.</span>
 <span class="sd">    This class handles transmission only - storage is left to the user.</span>
 <span class="sd">    """</span>
+
+    <span class="c1"># 1amfwm7py01: NNG keeps 16 messages per Bus0 socket (received and not</span>
+    <span class="c1"># read yet; for each pipe, not written yet) and drops the rest with no</span>
+    <span class="c1"># error and no log. A few ActionCues at one instant are more than that.</span>
+    <span class="n">BUS_BUFFER_MESSAGES</span> <span class="o">=</span> <span class="mi">4096</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hub_address</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="n">NngBusHub</span><span class="o">.</span><span class="n">Mode</span><span class="o">.</span><span class="n">LISTENER</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""</span>
@@ -6778,6 +6816,26 @@ This class handles transmission only - storage is left to the user.</p>
 
         <span class="c1"># Callback for when operations are received</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_on_operation_received</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="n">OperationType</span><span class="p">,</span> <span class="n">Callable</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
+
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">start_listener</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">await</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">start_listener</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_set_bus_buffers</span><span class="p">()</span>
+
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">start_dialer</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">await</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">start_dialer</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_set_bus_buffers</span><span class="p">()</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_set_bus_buffers</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Right after listen() / dial(), with no await in between. The size</span>
+<span class="sd">        is the socket's: a pipe that exists already takes it, and so does the</span>
+<span class="sd">        pipe of a reconnect."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">connection</span><span class="o">.</span><span class="n">recv_buffer_size</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">BUS_BUFFER_MESSAGES</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">connection</span><span class="o">.</span><span class="n">send_buffer_size</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">BUS_BUFFER_MESSAGES</span>
+        <span class="n">Logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"NNG </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">mode</span><span class="o">.</span><span class="n">value</span><span class="si">}</span><span class="s2"> buffers: receive "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">connection</span><span class="o">.</span><span class="n">recv_buffer_size</span><span class="si">}</span><span class="s2">, send "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">connection</span><span class="o">.</span><span class="n">send_buffer_size</span><span class="si">}</span><span class="s2"> messages"</span>
+        <span class="p">)</span>
 
     <span class="c1">#########################</span>
     <span class="c1"># Nodes communication</span>
@@ -6822,6 +6880,13 @@ This class handles transmission only - storage is left to the user.</p>
 <span class="sd">        if set. Should be run as a background task.</span>
 
 <span class="sd">        The callback receives: (sender, message)</span>
+
+<span class="sd">        After a handled message the controller only yields: 10 ms after each</span>
+<span class="sd">        one was a queue, 1.7 s long behind 20 ActionCues at one instant. A</span>
+<span class="sd">        node keeps the pause. It runs each command in a thread of its own and</span>
+<span class="sd">        those threads race for the command lock, so the pause is what keeps</span>
+<span class="sd">        two commands apart (1amfwm7k6dv ends that, and the pause with it).</span>
+<span class="sd">        get_operation() waits for a message, so neither loop is tight.</span>
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_on_operation_received</span><span class="p">:</span>
             <span class="n">Logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span><span class="s2">"No operation callbacks set"</span><span class="p">)</span>
@@ -6842,7 +6907,8 @@ This class handles transmission only - storage is left to the user.</p>
                                 <span class="k">await</span> <span class="n">callback</span><span class="p">(</span><span class="n">operation</span><span class="p">)</span>
                             <span class="k">else</span><span class="p">:</span>
                                 <span class="n">callback</span><span class="p">(</span><span class="n">operation</span><span class="p">)</span>
-                <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.01</span><span class="p">)</span>  <span class="c1"># Prevent tight loop</span>
+                <span class="n">handled_by_controller</span> <span class="o">=</span> <span class="n">operation</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">mode</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">Mode</span><span class="o">.</span><span class="n">LISTENER</span>
+                <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mi">0</span> <span class="k">if</span> <span class="n">handled_by_controller</span> <span class="k">else</span> <span class="mf">0.01</span><span class="p">)</span>
 
             <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
                 <span class="n">Logger</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">type</span><span class="p">(</span><span class="n">e</span><span class="p">)</span><span class="si">}</span><span class="s2"> handling </span><span class="si">{</span><span class="n">operation</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
@@ -6885,13 +6951,7 @@ NodeOperations.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/comms/NodesHub.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 91</span>
-<span class="normal"> 92</span>
-<span class="normal"> 93</span>
-<span class="normal"> 94</span>
-<span class="normal"> 95</span>
-<span class="normal"> 96</span>
-<span class="normal"> 97</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 97</span>
 <span class="normal"> 98</span>
 <span class="normal"> 99</span>
 <span class="normal">100</span>
@@ -6900,7 +6960,13 @@ NodeOperations.</p>
 <span class="normal">103</span>
 <span class="normal">104</span>
 <span class="normal">105</span>
-<span class="normal">106</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hub_address</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="n">NngBusHub</span><span class="o">.</span><span class="n">Mode</span><span class="o">.</span><span class="n">LISTENER</span><span class="p">):</span>
+<span class="normal">106</span>
+<span class="normal">107</span>
+<span class="normal">108</span>
+<span class="normal">109</span>
+<span class="normal">110</span>
+<span class="normal">111</span>
+<span class="normal">112</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hub_address</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="n">NngBusHub</span><span class="o">.</span><span class="n">Mode</span><span class="o">.</span><span class="n">LISTENER</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Initialize NodesHub.</span>
 
@@ -6943,15 +7009,15 @@ object.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/comms/NodesHub.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">111</span>
-<span class="normal">112</span>
-<span class="normal">113</span>
-<span class="normal">114</span>
-<span class="normal">115</span>
-<span class="normal">116</span>
-<span class="normal">117</span>
-<span class="normal">118</span>
-<span class="normal">119</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">get_operation</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">NodeOperation</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">137</span>
+<span class="normal">138</span>
+<span class="normal">139</span>
+<span class="normal">140</span>
+<span class="normal">141</span>
+<span class="normal">142</span>
+<span class="normal">143</span>
+<span class="normal">144</span>
+<span class="normal">145</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">get_operation</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">NodeOperation</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Get the next operation from the queue and return it as a NodeOperation</span>
 <span class="sd">    object.</span>
@@ -6986,16 +7052,16 @@ object.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/comms/NodesHub.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">121</span>
-<span class="normal">122</span>
-<span class="normal">123</span>
-<span class="normal">124</span>
-<span class="normal">125</span>
-<span class="normal">126</span>
-<span class="normal">127</span>
-<span class="normal">128</span>
-<span class="normal">129</span>
-<span class="normal">130</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">send_operation</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">operation</span><span class="p">:</span> <span class="n">NodeOperation</span><span class="p">):</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">147</span>
+<span class="normal">148</span>
+<span class="normal">149</span>
+<span class="normal">150</span>
+<span class="normal">151</span>
+<span class="normal">152</span>
+<span class="normal">153</span>
+<span class="normal">154</span>
+<span class="normal">155</span>
+<span class="normal">156</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">send_operation</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">operation</span><span class="p">:</span> <span class="n">NodeOperation</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Send an operation to the send queue.</span>
 <span class="sd">    """</span>
@@ -7031,16 +7097,16 @@ NodeOperation)</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/comms/NodesHub.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">132</span>
-<span class="normal">133</span>
-<span class="normal">134</span>
-<span class="normal">135</span>
-<span class="normal">136</span>
-<span class="normal">137</span>
-<span class="normal">138</span>
-<span class="normal">139</span>
-<span class="normal">140</span>
-<span class="normal">141</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">set_receive_callbacks</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">callback_dict</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="n">OperationType</span><span class="p">,</span> <span class="n">Callable</span><span class="p">]):</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">158</span>
+<span class="normal">159</span>
+<span class="normal">160</span>
+<span class="normal">161</span>
+<span class="normal">162</span>
+<span class="normal">163</span>
+<span class="normal">164</span>
+<span class="normal">165</span>
+<span class="normal">166</span>
+<span class="normal">167</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">set_receive_callbacks</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">callback_dict</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="n">OperationType</span><span class="p">,</span> <span class="n">Callable</span><span class="p">]):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Set the callbacks to be invoked when nodes send operations.</span>
 
@@ -7075,43 +7141,57 @@ NodeOperation)</p>
 <p>This runs in a loop, receiving messages and invoking the callback
 if set. Should be run as a background task.</p>
 <p>The callback receives: (sender, message)</p>
+<p>After a handled message the controller only yields: 10 ms after each
+one was a queue, 1.7 s long behind 20 ActionCues at one instant. A
+node keeps the pause. It runs each command in a thread of its own and
+those threads race for the command lock, so the pause is what keeps
+two commands apart (1amfwm7k6dv ends that, and the pause with it).
+get_operation() waits for a message, so neither loop is tight.</p>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/comms/NodesHub.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">143</span>
-<span class="normal">144</span>
-<span class="normal">145</span>
-<span class="normal">146</span>
-<span class="normal">147</span>
-<span class="normal">148</span>
-<span class="normal">149</span>
-<span class="normal">150</span>
-<span class="normal">151</span>
-<span class="normal">152</span>
-<span class="normal">153</span>
-<span class="normal">154</span>
-<span class="normal">155</span>
-<span class="normal">156</span>
-<span class="normal">157</span>
-<span class="normal">158</span>
-<span class="normal">159</span>
-<span class="normal">160</span>
-<span class="normal">161</span>
-<span class="normal">162</span>
-<span class="normal">163</span>
-<span class="normal">164</span>
-<span class="normal">165</span>
-<span class="normal">166</span>
-<span class="normal">167</span>
-<span class="normal">168</span>
-<span class="normal">169</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">169</span>
 <span class="normal">170</span>
 <span class="normal">171</span>
 <span class="normal">172</span>
 <span class="normal">173</span>
 <span class="normal">174</span>
-<span class="normal">175</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">start_message_receiver</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="normal">175</span>
+<span class="normal">176</span>
+<span class="normal">177</span>
+<span class="normal">178</span>
+<span class="normal">179</span>
+<span class="normal">180</span>
+<span class="normal">181</span>
+<span class="normal">182</span>
+<span class="normal">183</span>
+<span class="normal">184</span>
+<span class="normal">185</span>
+<span class="normal">186</span>
+<span class="normal">187</span>
+<span class="normal">188</span>
+<span class="normal">189</span>
+<span class="normal">190</span>
+<span class="normal">191</span>
+<span class="normal">192</span>
+<span class="normal">193</span>
+<span class="normal">194</span>
+<span class="normal">195</span>
+<span class="normal">196</span>
+<span class="normal">197</span>
+<span class="normal">198</span>
+<span class="normal">199</span>
+<span class="normal">200</span>
+<span class="normal">201</span>
+<span class="normal">202</span>
+<span class="normal">203</span>
+<span class="normal">204</span>
+<span class="normal">205</span>
+<span class="normal">206</span>
+<span class="normal">207</span>
+<span class="normal">208</span>
+<span class="normal">209</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">start_message_receiver</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Continuously receive messages and invoke callback (controller side).</span>
 
@@ -7119,6 +7199,13 @@ if set. Should be run as a background task.</p>
 <span class="sd">    if set. Should be run as a background task.</span>
 
 <span class="sd">    The callback receives: (sender, message)</span>
+
+<span class="sd">    After a handled message the controller only yields: 10 ms after each</span>
+<span class="sd">    one was a queue, 1.7 s long behind 20 ActionCues at one instant. A</span>
+<span class="sd">    node keeps the pause. It runs each command in a thread of its own and</span>
+<span class="sd">    those threads race for the command lock, so the pause is what keeps</span>
+<span class="sd">    two commands apart (1amfwm7k6dv ends that, and the pause with it).</span>
+<span class="sd">    get_operation() waits for a message, so neither loop is tight.</span>
 <span class="sd">    """</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_on_operation_received</span><span class="p">:</span>
         <span class="n">Logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span><span class="s2">"No operation callbacks set"</span><span class="p">)</span>
@@ -7139,7 +7226,8 @@ if set. Should be run as a background task.</p>
                             <span class="k">await</span> <span class="n">callback</span><span class="p">(</span><span class="n">operation</span><span class="p">)</span>
                         <span class="k">else</span><span class="p">:</span>
                             <span class="n">callback</span><span class="p">(</span><span class="n">operation</span><span class="p">)</span>
-            <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.01</span><span class="p">)</span>  <span class="c1"># Prevent tight loop</span>
+            <span class="n">handled_by_controller</span> <span class="o">=</span> <span class="n">operation</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">mode</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">Mode</span><span class="o">.</span><span class="n">LISTENER</span>
+            <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mi">0</span> <span class="k">if</span> <span class="n">handled_by_controller</span> <span class="k">else</span> <span class="mf">0.01</span><span class="p">)</span>
 
         <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
             <span class="n">Logger</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">type</span><span class="p">(</span><span class="n">e</span><span class="p">)</span><span class="si">}</span><span class="s2"> handling </span><span class="si">{</span><span class="n">operation</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
@@ -7186,13 +7274,13 @@ if set. Should be run as a background task.</p>
 
               <details class="mkdocstrings-source">
                 <summary>Source code in <code>src/cuemsengine/comms/NodesHub.py</code></summary>
-                <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">22</span>
-<span class="normal">23</span>
+                <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">23</span>
 <span class="normal">24</span>
 <span class="normal">25</span>
 <span class="normal">26</span>
 <span class="normal">27</span>
-<span class="normal">28</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">OperationType</span><span class="p">(</span><span class="n">Enum</span><span class="p">):</span>
+<span class="normal">28</span>
+<span class="normal">29</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">OperationType</span><span class="p">(</span><span class="n">Enum</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""The type of operation to be performed."""</span>
 
     <span class="n">CUE</span> <span class="o">=</span> <span class="s2">"cue"</span>
