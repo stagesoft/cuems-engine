@@ -229,7 +229,7 @@
   <span class="md-ellipsis">
     
   
-    cuems-engine
+    Home
   
 
     
@@ -11258,7 +11258,18 @@ nodes.</p>
 <span class="normal">3044</span>
 <span class="normal">3045</span>
 <span class="normal">3046</span>
-<span class="normal">3047</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">NodeEngine</span><span class="p">(</span><span class="n">BaseEngine</span><span class="p">):</span>
+<span class="normal">3047</span>
+<span class="normal">3048</span>
+<span class="normal">3049</span>
+<span class="normal">3050</span>
+<span class="normal">3051</span>
+<span class="normal">3052</span>
+<span class="normal">3053</span>
+<span class="normal">3054</span>
+<span class="normal">3055</span>
+<span class="normal">3056</span>
+<span class="normal">3057</span>
+<span class="normal">3058</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">NodeEngine</span><span class="p">(</span><span class="n">BaseEngine</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    This engine manages players for each node</span>
 
@@ -12637,6 +12648,7 @@ nodes.</p>
         <span class="c1"># Stop any running cue threads from the previous project first,</span>
         <span class="c1"># so they can't interfere with cleanup (same logic as stop_playback).</span>
         <span class="n">CUE_HANDLER</span><span class="o">.</span><span class="n">stop_all_cues</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_gradient_cancel_all</span><span class="p">(</span><span class="sa">f</span><span class="s2">"project </span><span class="si">{</span><span class="n">reason</span><span class="si">}</span><span class="s2">, cues ended"</span><span class="p">)</span>
 
         <span class="c1"># DMX: stop following MTC, blackout all universes.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_dmx_reset</span><span class="p">()</span>
@@ -13214,7 +13226,9 @@ nodes.</p>
         <span class="k">if</span> <span class="n">action_type</span> <span class="o">==</span> <span class="s2">"stop_project"</span> <span class="ow">and</span> <span class="n">status</span> <span class="o">==</span> <span class="s2">"applied"</span><span class="p">:</span>
             <span class="c1"># The authored end of the show (869fhjdq5): tell the controller,</span>
             <span class="c1"># which runs its own STOP path. Nothing is stopped locally.</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_notify_stop_project</span><span class="p">(</span><span class="n">outcome</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"origin_cue_id"</span><span class="p">))</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_notify_stop_project</span><span class="p">(</span>
+                <span class="n">outcome</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"origin_cue_id"</span><span class="p">),</span> <span class="n">outcome</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"_run_seq"</span><span class="p">)</span>
+            <span class="p">)</span>
             <span class="k">return</span>
         <span class="k">if</span> <span class="n">action_type</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"enable"</span><span class="p">,</span> <span class="s2">"disable"</span><span class="p">)</span> <span class="ow">and</span> <span class="n">status</span> <span class="o">==</span> <span class="s2">"applied"</span><span class="p">:</span>
             <span class="c1"># 1amfwm7k6dv (F4): the handler made the report in the hold that</span>
@@ -13359,10 +13373,12 @@ nodes.</p>
         <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
             <span class="n">Logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Could not notify cue_enabled: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_notify_stop_project</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cue_id</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_notify_stop_project</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cue_id</span><span class="p">,</span> <span class="n">run_seq</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""A stop_project ActionCue was revealed on this node (869fhjdq5).</span>
 
-<span class="sd">        Send the controller a STATUS op carrying the cue and the current run;</span>
+<span class="sd">        Send the controller a STATUS op carrying the cue and ``run_seq``, the</span>
+<span class="sd">        run it was revealed in (read with the action, not here: a STOP and a</span>
+<span class="sd">        new GO may have come since);</span>
 <span class="sd">        the controller validates it like a follow message (adopted sender,</span>
 <span class="sd">        cue in project, running, current run_seq) and runs stop_script, which</span>
 <span class="sd">        is the operator STOP. Every node reveals every ActionCue, so the</span>
@@ -13391,7 +13407,11 @@ nodes.</p>
                 <span class="s2">"this node, not sending"</span>
             <span class="p">)</span>
             <span class="k">return</span>
-        <span class="n">run_seq</span> <span class="o">=</span> <span class="n">relay</span><span class="o">.</span><span class="n">run_seq</span>
+        <span class="k">if</span> <span class="n">run_seq</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">run_seq</span> <span class="o">!=</span> <span class="n">relay</span><span class="o">.</span><span class="n">run_seq</span><span class="p">:</span>
+            <span class="n">Logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"stop_project cue </span><span class="si">{</span><span class="n">cue_id</span><span class="si">}</span><span class="s2">: its run (</span><span class="si">{</span><span class="n">run_seq</span><span class="si">}</span><span class="s2">) is over, not sending"</span>
+            <span class="p">)</span>
+            <span class="k">return</span>
         <span class="k">if</span> <span class="n">run_seq</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">Logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span>
                 <span class="sa">f</span><span class="s2">"stop_project cue </span><span class="si">{</span><span class="n">cue_id</span><span class="si">}</span><span class="s2">: no run in progress (no GO since the "</span>
@@ -14146,6 +14166,8 @@ nodes.</p>
         <span class="c1"># Must happen BEFORE blackout/reset so loop_cue threads don't</span>
         <span class="c1"># re-push DMX frames or send /visible after cleanup.</span>
         <span class="n">CUE_HANDLER</span><span class="o">.</span><span class="n">stop_all_cues</span><span class="p">()</span>
+        <span class="c1"># Again: a fade may have left between the two (1amfwm7pwmh).</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_gradient_cancel_all</span><span class="p">(</span><span class="s2">"stop, cues ended"</span><span class="p">)</span>
         <span class="c1"># 50 ms: loop_cue polls every 20 ms. 869feynrj D10: stop_all_cues sent</span>
         <span class="c1"># /cancelstart to every selfgate player that may follow, and the first</span>
         <span class="c1"># disconnect below must not cut its fade: wait max(50 ms, transit +</span>
@@ -14351,8 +14373,7 @@ raises: the previous project is already torn down at this point.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/NodeEngine.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1565</span>
-<span class="normal">1566</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1566</span>
 <span class="normal">1567</span>
 <span class="normal">1568</span>
 <span class="normal">1569</span>
@@ -14387,7 +14408,8 @@ raises: the previous project is already torn down at this point.</p>
 <span class="normal">1598</span>
 <span class="normal">1599</span>
 <span class="normal">1600</span>
-<span class="normal">1601</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">check_own_media_sizes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">media_synced</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">:</span>
+<span class="normal">1601</span>
+<span class="normal">1602</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">check_own_media_sizes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">media_synced</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Report this node's media files that differ from the project, or</span>
 <span class="sd">    are missing (869fat84r D20, L2).</span>
 
@@ -14454,8 +14476,7 @@ disagree. Never raises: the previous project is already torn down.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/NodeEngine.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1603</span>
-<span class="normal">1604</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1604</span>
 <span class="normal">1605</span>
 <span class="normal">1606</span>
 <span class="normal">1607</span>
@@ -14540,7 +14561,8 @@ disagree. Never raises: the previous project is already torn down.</p>
 <span class="normal">1686</span>
 <span class="normal">1687</span>
 <span class="normal">1688</span>
-<span class="normal">1689</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">check_unrouted_video_outputs</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">:</span>
+<span class="normal">1689</span>
+<span class="normal">1690</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">check_unrouted_video_outputs</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Name every enabled video cue of this node that points at an output</span>
 <span class="sd">    this node doesn't drive (869fgq3xv). Log only.</span>
 
@@ -14652,8 +14674,7 @@ but the caller continues the load.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/NodeEngine.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1543</span>
-<span class="normal">1544</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1544</span>
 <span class="normal">1545</span>
 <span class="normal">1546</span>
 <span class="normal">1547</span>
@@ -14672,7 +14693,8 @@ but the caller continues the load.</p>
 <span class="normal">1560</span>
 <span class="normal">1561</span>
 <span class="normal">1562</span>
-<span class="normal">1563</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">deploy_media</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">project</span><span class="p">):</span>
+<span class="normal">1563</span>
+<span class="normal">1564</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">deploy_media</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">project</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Deploy the media files (and their .idx sidecar indexes).</span>
 
 <span class="sd">    Best-effort: a failure here is recoverable if media is already</span>
@@ -14718,14 +14740,14 @@ the load on False.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/NodeEngine.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1534</span>
-<span class="normal">1535</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1535</span>
 <span class="normal">1536</span>
 <span class="normal">1537</span>
 <span class="normal">1538</span>
 <span class="normal">1539</span>
 <span class="normal">1540</span>
-<span class="normal">1541</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">deploy_project</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">project</span><span class="p">):</span>
+<span class="normal">1541</span>
+<span class="normal">1542</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">deploy_project</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">project</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Deploy the project files (script.xml, mappings.xml, settings.xml).</span>
 
 <span class="sd">    Critical path: if these fail to sync, the local copy may be stale</span>
@@ -14761,8 +14783,7 @@ The caller is shared with the editor
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/NodeEngine.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1691</span>
-<span class="normal">1692</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1692</span>
 <span class="normal">1693</span>
 <span class="normal">1694</span>
 <span class="normal">1695</span>
@@ -14782,7 +14803,8 @@ The caller is shared with the editor
 <span class="normal">1709</span>
 <span class="normal">1710</span>
 <span class="normal">1711</span>
-<span class="normal">1712</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">ensure_video_indexes</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="normal">1712</span>
+<span class="normal">1713</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">ensure_video_indexes</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Run cuems-videoindexer on any video files whose .idx sidecar is missing</span>
 <span class="sd">    or stale.</span>
@@ -15050,16 +15072,7 @@ first enabled cue, as before.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/NodeEngine.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2615</span>
-<span class="normal">2616</span>
-<span class="normal">2617</span>
-<span class="normal">2618</span>
-<span class="normal">2619</span>
-<span class="normal">2620</span>
-<span class="normal">2621</span>
-<span class="normal">2622</span>
-<span class="normal">2623</span>
-<span class="normal">2624</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2624</span>
 <span class="normal">2625</span>
 <span class="normal">2626</span>
 <span class="normal">2627</span>
@@ -15096,7 +15109,16 @@ first enabled cue, as before.</p>
 <span class="normal">2658</span>
 <span class="normal">2659</span>
 <span class="normal">2660</span>
-<span class="normal">2661</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">ready_script</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">reason</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"ready_script"</span><span class="p">,</span> <span class="n">standby</span><span class="o">=</span><span class="n">BaseEngine</span><span class="o">.</span><span class="n">OWN_FIRST</span><span class="p">):</span>
+<span class="normal">2661</span>
+<span class="normal">2662</span>
+<span class="normal">2663</span>
+<span class="normal">2664</span>
+<span class="normal">2665</span>
+<span class="normal">2666</span>
+<span class="normal">2667</span>
+<span class="normal">2668</span>
+<span class="normal">2669</span>
+<span class="normal">2670</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">ready_script</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">reason</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"ready_script"</span><span class="p">,</span> <span class="n">standby</span><span class="o">=</span><span class="n">BaseEngine</span><span class="o">.</span><span class="n">OWN_FIRST</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Check if the script is ready to be played.</span>
 
 <span class="sd">    ``reason`` is passed to disarm_all so its log names the caller</span>
@@ -15589,16 +15611,7 @@ half that stops the delay from happening in the first place.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/NodeEngine.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2322</span>
-<span class="normal">2323</span>
-<span class="normal">2324</span>
-<span class="normal">2325</span>
-<span class="normal">2326</span>
-<span class="normal">2327</span>
-<span class="normal">2328</span>
-<span class="normal">2329</span>
-<span class="normal">2330</span>
-<span class="normal">2331</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2331</span>
 <span class="normal">2332</span>
 <span class="normal">2333</span>
 <span class="normal">2334</span>
@@ -15635,7 +15648,16 @@ half that stops the delay from happening in the first place.</p>
 <span class="normal">2365</span>
 <span class="normal">2366</span>
 <span class="normal">2367</span>
-<span class="normal">2368</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">set_next_cue</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span>
+<span class="normal">2368</span>
+<span class="normal">2369</span>
+<span class="normal">2370</span>
+<span class="normal">2371</span>
+<span class="normal">2372</span>
+<span class="normal">2373</span>
+<span class="normal">2374</span>
+<span class="normal">2375</span>
+<span class="normal">2376</span>
+<span class="normal">2377</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">set_next_cue</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Handle setnextcue command from the UI — override next_cue_pointer.</span>
 
@@ -16022,16 +16044,7 @@ ready_script(). Notifies Controller when armed (GO button green).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/NodeEngine.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3001</span>
-<span class="normal">3002</span>
-<span class="normal">3003</span>
-<span class="normal">3004</span>
-<span class="normal">3005</span>
-<span class="normal">3006</span>
-<span class="normal">3007</span>
-<span class="normal">3008</span>
-<span class="normal">3009</span>
-<span class="normal">3010</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3010</span>
 <span class="normal">3011</span>
 <span class="normal">3012</span>
 <span class="normal">3013</span>
@@ -16068,7 +16081,18 @@ ready_script(). Notifies Controller when armed (GO button green).</p>
 <span class="normal">3044</span>
 <span class="normal">3045</span>
 <span class="normal">3046</span>
-<span class="normal">3047</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">stop_playback</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="normal">3047</span>
+<span class="normal">3048</span>
+<span class="normal">3049</span>
+<span class="normal">3050</span>
+<span class="normal">3051</span>
+<span class="normal">3052</span>
+<span class="normal">3053</span>
+<span class="normal">3054</span>
+<span class="normal">3055</span>
+<span class="normal">3056</span>
+<span class="normal">3057</span>
+<span class="normal">3058</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">stop_playback</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Stop playback, full cleanup, then re-arm so GO is available again.</span>
 
 <span class="sd">    Does the cleanup that ready_script() doesn't handle (DMX blackout,</span>
@@ -16085,6 +16109,8 @@ ready_script(). Notifies Controller when armed (GO button green).</p>
     <span class="c1"># Must happen BEFORE blackout/reset so loop_cue threads don't</span>
     <span class="c1"># re-push DMX frames or send /visible after cleanup.</span>
     <span class="n">CUE_HANDLER</span><span class="o">.</span><span class="n">stop_all_cues</span><span class="p">()</span>
+    <span class="c1"># Again: a fade may have left between the two (1amfwm7pwmh).</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">_gradient_cancel_all</span><span class="p">(</span><span class="s2">"stop, cues ended"</span><span class="p">)</span>
     <span class="c1"># 50 ms: loop_cue polls every 20 ms. 869feynrj D10: stop_all_cues sent</span>
     <span class="c1"># /cancelstart to every selfgate player that may follow, and the first</span>
     <span class="c1"># disconnect below must not cut its fade: wait max(50 ms, transit +</span>
@@ -16315,15 +16341,15 @@ nothing.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/NodeEngine.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3058</span>
-<span class="normal">3059</span>
-<span class="normal">3060</span>
-<span class="normal">3061</span>
-<span class="normal">3062</span>
-<span class="normal">3063</span>
-<span class="normal">3064</span>
-<span class="normal">3065</span>
-<span class="normal">3066</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">redirect_audio_cmd</span><span class="p">(</span><span class="n">path_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">value</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3069</span>
+<span class="normal">3070</span>
+<span class="normal">3071</span>
+<span class="normal">3072</span>
+<span class="normal">3073</span>
+<span class="normal">3074</span>
+<span class="normal">3075</span>
+<span class="normal">3076</span>
+<span class="normal">3077</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">redirect_audio_cmd</span><span class="p">(</span><span class="n">path_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">value</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Redirect the audio command to the audio player"""</span>
     <span class="k">if</span> <span class="n">path_parts</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"mixer"</span><span class="p">:</span>
         <span class="n">redirect_audio_mixer_cmd</span><span class="p">(</span><span class="n">path_parts</span><span class="p">[</span><span class="mi">1</span><span class="p">:],</span> <span class="n">value</span><span class="p">)</span>
@@ -16362,20 +16388,20 @@ Args:
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/NodeEngine.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3069</span>
-<span class="normal">3070</span>
-<span class="normal">3071</span>
-<span class="normal">3072</span>
-<span class="normal">3073</span>
-<span class="normal">3074</span>
-<span class="normal">3075</span>
-<span class="normal">3076</span>
-<span class="normal">3077</span>
-<span class="normal">3078</span>
-<span class="normal">3079</span>
-<span class="normal">3080</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3080</span>
 <span class="normal">3081</span>
-<span class="normal">3082</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">redirect_audio_mixer_cmd</span><span class="p">(</span><span class="n">path_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">value</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">3082</span>
+<span class="normal">3083</span>
+<span class="normal">3084</span>
+<span class="normal">3085</span>
+<span class="normal">3086</span>
+<span class="normal">3087</span>
+<span class="normal">3088</span>
+<span class="normal">3089</span>
+<span class="normal">3090</span>
+<span class="normal">3091</span>
+<span class="normal">3092</span>
+<span class="normal">3093</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">redirect_audio_mixer_cmd</span><span class="p">(</span><span class="n">path_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">value</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Redirect the audio mixer command to the audio mixer</span>
 <span class="sd">     Follows the logic:</span>
 <span class="sd">     &lt;output_index&gt;/master/volume -&gt; /audiomixer/0_mixer/master</span>
@@ -16463,18 +16489,7 @@ Args:
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/NodeEngine.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3085</span>
-<span class="normal">3086</span>
-<span class="normal">3087</span>
-<span class="normal">3088</span>
-<span class="normal">3089</span>
-<span class="normal">3090</span>
-<span class="normal">3091</span>
-<span class="normal">3092</span>
-<span class="normal">3093</span>
-<span class="normal">3094</span>
-<span class="normal">3095</span>
-<span class="normal">3096</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3096</span>
 <span class="normal">3097</span>
 <span class="normal">3098</span>
 <span class="normal">3099</span>
@@ -16482,7 +16497,18 @@ Args:
 <span class="normal">3101</span>
 <span class="normal">3102</span>
 <span class="normal">3103</span>
-<span class="normal">3104</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">redirect_audio_player_cmd</span><span class="p">(</span><span class="n">path_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">value</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">3104</span>
+<span class="normal">3105</span>
+<span class="normal">3106</span>
+<span class="normal">3107</span>
+<span class="normal">3108</span>
+<span class="normal">3109</span>
+<span class="normal">3110</span>
+<span class="normal">3111</span>
+<span class="normal">3112</span>
+<span class="normal">3113</span>
+<span class="normal">3114</span>
+<span class="normal">3115</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">redirect_audio_player_cmd</span><span class="p">(</span><span class="n">path_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">value</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Redirect the audio mixer command to the audio mixer</span>
 <span class="sd">     Follows the logic:</span>
 <span class="sd">     &lt;cue_uuid&gt;/master/volume -&gt; /volmaster</span>
@@ -16524,12 +16550,12 @@ Args:
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/NodeEngine.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3107</span>
-<span class="normal">3108</span>
-<span class="normal">3109</span>
-<span class="normal">3110</span>
-<span class="normal">3111</span>
-<span class="normal">3112</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">redirect_dmx_cmd</span><span class="p">(</span><span class="n">path_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">value</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3118</span>
+<span class="normal">3119</span>
+<span class="normal">3120</span>
+<span class="normal">3121</span>
+<span class="normal">3122</span>
+<span class="normal">3123</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">redirect_dmx_cmd</span><span class="p">(</span><span class="n">path_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">value</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Redirect the DMX command to the DMX player"""</span>
     <span class="n">dmx_index</span> <span class="o">=</span> <span class="n">path_parts</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="s2">"mixer"</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span>  <span class="c1"># +1 to skip the 'mixer' keyword</span>
     <span class="n">dmx_cmd</span> <span class="o">=</span> <span class="s2">"/"</span> <span class="o">+</span> <span class="s2">"/"</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">path_parts</span><span class="p">[</span><span class="n">dmx_index</span><span class="p">:])</span>
@@ -16557,12 +16583,12 @@ Args:
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/NodeEngine.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3115</span>
-<span class="normal">3116</span>
-<span class="normal">3117</span>
-<span class="normal">3118</span>
-<span class="normal">3119</span>
-<span class="normal">3120</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">redirect_video_cmd</span><span class="p">(</span><span class="n">path_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">value</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3126</span>
+<span class="normal">3127</span>
+<span class="normal">3128</span>
+<span class="normal">3129</span>
+<span class="normal">3130</span>
+<span class="normal">3131</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">redirect_video_cmd</span><span class="p">(</span><span class="n">path_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">value</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Redirect the video command to the video client"""</span>
     <span class="n">videocomposer_index</span> <span class="o">=</span> <span class="n">path_parts</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="s2">"videocomposer"</span><span class="p">)</span>
     <span class="n">videocomposer_cmd</span> <span class="o">=</span> <span class="s2">"/"</span> <span class="o">+</span> <span class="s2">"/"</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">path_parts</span><span class="p">[</span><span class="n">videocomposer_index</span><span class="p">:])</span>

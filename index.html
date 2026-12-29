@@ -100,7 +100,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              cuems-engine
+              Home
             
           </span>
         </div>
@@ -236,7 +236,7 @@
   <span class="md-ellipsis">
     
   
-    cuems-engine
+    Home
   
 
     
@@ -254,7 +254,7 @@
   <span class="md-ellipsis">
     
   
-    cuems-engine
+    Home
   
 
     
@@ -925,6 +925,12 @@
   
 
 
+<!--
+SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+-->
+
 <h1 id="cuems-engine">cuems-engine</h1>
 <p><strong>Timecode-driven audio, video, and DMX cueing engine with OSCQuery control.</strong></p>
 <p><a href="https://pypi.org/project/cuemsengine"><img alt="PyPI - Version" src="https://img.shields.io/pypi/v/cuemsengine.svg" /></a>
@@ -1071,8 +1077,8 @@ heartbeat jitter during a concurrent multi-GB transfer.</p>
 <h3 id="fadecue-and-gradient-motiond-integration">FadeCue and gradient-motiond integration</h3>
 <p><code>FadeCue</code> dispatches a <code>/gradient/start_fade</code> UDP OSC datagram to
 <code>gradient-motiond</code> via <code>GradientClient</code> (direct localhost UDP, not NNG).
-The engine does not poll for fade completion — it seeds <code>_end_mtc</code> on the
-FadeCue at dispatch time and <code>loop_fadeCue</code> holds the cue runner alive by
+The engine does not poll for fade completion — it sets <code>_end_mtc</code> on the
+FadeCue at its setup, on every node, and <code>loop_fadeCue</code> holds the cue runner alive by
 MTC-polling until the fade duration elapses. The daemon is a pure sink; no
 status messages flow back.</p>
 <hr />
