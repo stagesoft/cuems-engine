@@ -682,8 +682,13 @@ The journal shows, once per stop, on the controller:</p>
 STOP command processed - timecode stopped; nodes will re-arm
 </code></pre>
 <p>and on each node <code>stop_project cue &lt;uuid&gt;: notified the controller (run N)</code>.
-Copies from the other nodes are dropped at INFO (<code>not part of the current run</code>);
-that is expected. A WARNING <code>no STOP received from the controller in 3 s</code> means
+The show ends at the report of the controller's own node engine, so an <code>enable</code>
+or <code>disable</code> action placed just before the stop cue counts for the next run.
+Copies from the other nodes are dropped at INFO (<code>not part of the current run</code>,
+or <code>waiting 0.5 s for this box's own node engine</code> when one comes first); that is
+expected. A WARNING <code>no stop_project of this box's own node engine was handled</code>
+means that node engine is stopped, very late, or did not run the stop cue: the
+show was ended by another node's report. A WARNING <code>no STOP received from the controller in 3 s</code> means
 the controller never acted; the show keeps running, exactly as before.</p>
 <p>Notes for integrators:</p>
 <ul>
