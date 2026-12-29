@@ -46,7 +46,7 @@ def controller():
     ):
         mock_cm_instance = MockCM.return_value
         mock_cm_instance.node_conf = {
-            "uuid": "test-controller-uuid",
+            "uuid": "node-a",  # this box's own node engine
             "mtc_port": "MTC_MIDI_PORT",
         }
         mock_cm_instance.library_path = str(
@@ -74,6 +74,7 @@ def running(controller):
     controller.set_status("running", "yes")
     controller._adopted_nodes = {"node-a", "node-b"}
     controller._required_nodes = {"node-a", "node-b"}
+    controller._load_token = "load-1"
     controller.cue_status = {STOP_CUE: 1, AUDIO_CUE: 100}
     controller.cue_names = {STOP_CUE: "Fin", AUDIO_CUE: "Audio"}
     cues = {STOP_CUE: _stop_cue_object(), AUDIO_CUE: AudioCue()}
@@ -191,6 +192,97 @@ class TestStopProjectRelay:
         # released it before the call and left it free after.
         assert running._run_seq_lock.acquire(blocking=False)
         running._run_seq_lock.release()
+
+
+class TestTheOwnBoxEndsTheShow:
+    """1amfwm7k6dv (F8): the show ends at the stop_project of the controller's
+    own box, behind the flag reports it queued before it; another box's ends
+    it only when no own one is handled in the wait."""
+
+    @pytest.fixture
+    def waited(self, running):
+        """``running`` with a short wait; the timers are run by hand."""
+        timers = []
+
+        class Timer:
+            def __init__(self, seconds, function, args=()):
+                self.seconds, self.run = seconds, lambda: function(*args)
+                self.started = False
+                timers.append(self)
+
+            def start(self):
+                self.started = True
+
+            def cancel(self):
+                pass
+
+        with patch("cuemsengine.ControllerEngine.threading.Timer", Timer):
+            running.timers = timers
+            yield running
+
+    def _ends(self, engine):
+        return [
+            t for t in engine.timers if t.seconds == engine._STOP_PROJECT_OWN_WAIT_S
+        ]
+
+    def test_another_boxs_message_waits_for_the_own_one(self, waited):
+        seq = waited._run_seq
+        with (
+            patch.object(waited, "_forward_command_to_nodes") as fwd,
+            patch("cuemsengine.ControllerEngine.Logger") as log,
+        ):
+            waited.status_operation_callback(_op(sender="node-b", run_seq=seq))
+            assert not _stops(fwd) and waited.get_status("running") == "yes"
+            waited.status_operation_callback(_op(sender="node-a", run_seq=seq))
+            assert len(_stops(fwd)) == 1 and waited.get_status("running") == "no"
+            (wait,) = self._ends(waited)
+            assert wait.started
+            wait.run()
+        assert len(_stops(fwd)) == 1
+        assert not log.warning.called
+
+    def test_alone_it_ends_the_show_after_the_wait(self, waited):
+        with (
+            patch.object(waited, "_forward_command_to_nodes") as fwd,
+            patch("cuemsengine.ControllerEngine.Logger") as log,
+        ):
+            waited.status_operation_callback(
+                _op(sender="node-b", run_seq=waited._run_seq)
+            )
+            self._ends(waited)[0].run()
+        assert len(_stops(fwd)) == 1 and waited.get_status("running") == "no"
+        assert len(log.warning.call_args_list) == 1
+        assert _logged(log.warning, "no stop_project of this box's own node engine")
+
+    def test_one_wait_per_run(self, waited):
+        waited._adopted_nodes.add("node-c")
+        with patch.object(waited, "_forward_command_to_nodes") as fwd:
+            for sender in ("node-b", "node-c", "node-b"):
+                waited.status_operation_callback(
+                    _op(sender=sender, run_seq=waited._run_seq)
+                )
+        assert len(self._ends(waited)) == 1 and not _stops(fwd)
+
+    def test_the_end_of_the_wait_leaves_a_newer_run_alone(self, waited):
+        """A STOP and a GO within the wait, then a wait of the new run."""
+        with (
+            patch.object(waited, "_forward_command_to_nodes") as fwd,
+            patch("cuemsengine.ControllerEngine.Logger") as log,
+        ):
+            waited.status_operation_callback(
+                _op(sender="node-b", run_seq=waited._run_seq)
+            )
+            waited.stop_script("stop")
+            self._ends(waited)[0].run()  # stopped, nothing runs
+            waited._bump_run_seq("go")
+            waited.set_status("running", "yes")
+            self._ends(waited)[0].run()  # a newer run
+            assert len(_stops(fwd)) == 1 and waited.get_status("running") == "yes"
+            assert not log.warning.called
+            waited.status_operation_callback(
+                _op(sender="node-b", run_seq=waited._run_seq)
+            )
+            assert len(self._ends(waited)) == 2
 
 
 def _cue_op(action, cue, **extra):

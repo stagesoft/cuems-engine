@@ -531,15 +531,32 @@ class TestHandleFadeActionAudio:
         result, _, _, target_cue, _ = self._call()
         assert not hasattr(target_cue, "_fade_initial_volume")
 
-    def test_handler_sets_end_mtc_on_fade_cue(self):
-        result, _, cue, _, _ = self._call(mtc_ms=5000)
-        assert hasattr(cue, "_end_mtc")
-        assert cue._end_mtc.milliseconds_rounded == 8000
+    def test_handler_writes_no_time_on_fade_cue(self):
+        """The start and the end are run_actionCue's, on every node
+        (1amfwm7qc40): the handler runs on the target's node only."""
+        target_cue = _make_audio_cue()
+        cue = _make_fade_cue(target_cue)
+        before = (cue._start_mtc, cue._end_mtc)
+        from cuemsengine.cues.ActionHandler import _ACTION_HANDLERS
+        from cuemsengine.players.PlayerHandler import PLAYER_HANDLER
 
-    def test_handler_sets_start_mtc_on_fade_cue(self):
-        result, _, cue, _, _ = self._call(mtc_ms=5000)
-        assert hasattr(cue, "_start_mtc")
+        with patch.object(
+            PLAYER_HANDLER, "get_gradient_client", return_value=_mock_gradient_client()
+        ):
+            result = _ACTION_HANDLERS["fade_action"](
+                _make_cue_handler(), cue, target_cue, _make_mtc(5000)
+            )
+        assert result["status"] == "applied"
+        assert cue._start_mtc is before[0]
+        assert cue._end_mtc is before[1]
+
+    def test_setup_sets_start_and_end_on_fade_cue(self):
+        from cuemsengine.cues.run_cue import run_cue
+
+        cue = _make_fade_cue(_make_audio_cue())
+        run_cue(cue, _make_mtc(5000), 5000.0)
         assert cue._start_mtc.milliseconds_rounded == 5000
+        assert cue._end_mtc.milliseconds_rounded == 8000
 
     def test_handler_records_end_value_on_client(self):
         """After a successful dispatch the fade's end_value must be recorded

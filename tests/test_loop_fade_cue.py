@@ -114,34 +114,28 @@ def test_loop_fade_cue_returns_early_on_stop_requested():
     assert elapsed < 0.5, f"loop_fadeCue did not respect _stop_requested: {elapsed}s"
 
 
-def test_loop_fade_cue_unstamped_end_mtc_holds_duration():
-    """A node where the fade did NOT dispatch (action target local to another
-    node) leaves _end_mtc at Cue.__init__'s zero CTimecode. loop_fadeCue must
-    hold for the cue's own duration anyway — an instant return would send
-    remove_cue at T+0 and grey out the cue in the UI (status 1 -> 100) while
-    the fade is still running on the owner node."""
+def test_loop_fade_cue_without_an_end_returns_immediately():
+    """No duration, or a target that is off at the fade's start: the fade has
+    no length on any node (1amfwm7qc40), whatever its duration says."""
     from cuemsengine.cues.loop_cue import loop_cue
 
-    cue = _make_fade_cue(duration="00:00:00.200")  # 200ms
+    cue = _make_fade_cue(duration="00:00:10.000")
     cue._stop_requested = False
-    # _end_mtc untouched: Cue.__init__'s zero CTimecode (never stamped)
+    cue._end_mtc = None
 
     mtc = _AdvancingMtc(start_ms=1000, ms_per_second=1000.0)
 
     t0 = time.monotonic()
     loop_cue(cue, mtc)
-    elapsed = time.monotonic() - t0
-
-    assert elapsed >= 0.15, f"loop_fadeCue returned too quickly: {elapsed}s"
-    assert elapsed < 1.0, f"loop_fadeCue blocked too long: {elapsed}s"
+    assert time.monotonic() - t0 < 0.2
 
 
-def test_loop_fade_cue_stale_end_mtc_holds_duration():
-    """A stale _end_mtc left by a previous GO (already in the past) must take
-    the same fallback: hold for the cue's duration, not return instantly."""
+def test_loop_fade_cue_reached_after_its_end_returns_immediately():
+    """A thread that gets here late does not hold the cue once more: its end
+    is an instant, the same on every node."""
     from cuemsengine.cues.loop_cue import loop_cue
 
-    cue = _make_fade_cue(duration="00:00:00.200")
+    cue = _make_fade_cue(duration="00:00:10.000")
     cue._stop_requested = False
     end_mtc = MagicMock()
     end_mtc.milliseconds_rounded = 500  # in the past (now = 1000)
@@ -151,26 +145,4 @@ def test_loop_fade_cue_stale_end_mtc_holds_duration():
 
     t0 = time.monotonic()
     loop_cue(cue, mtc)
-    elapsed = time.monotonic() - t0
-
-    assert elapsed >= 0.15, f"loop_fadeCue returned too quickly: {elapsed}s"
-    assert elapsed < 1.0, f"loop_fadeCue blocked too long: {elapsed}s"
-
-
-def test_loop_fade_cue_no_duration_returns_immediately():
-    """Defensive: with neither a stamped _end_mtc nor a usable duration there
-    is nothing to hold — loop_fadeCue must not block. (FadeCue rejects zero
-    durations at construction, but the setter allows None to clear.)"""
-    from cuemsengine.cues.loop_cue import loop_cue
-
-    cue = _make_fade_cue()
-    cue.duration = None
-    cue._stop_requested = False
-
-    mtc = _AdvancingMtc(start_ms=0, ms_per_second=1000.0)
-
-    t0 = time.monotonic()
-    loop_cue(cue, mtc)
-    elapsed = time.monotonic() - t0
-
-    assert elapsed < 0.2, "loop_fadeCue with zero duration must return immediately"
+    assert time.monotonic() - t0 < 0.2

@@ -15,7 +15,7 @@ from ..players.PlayerHandler import PLAYER_HANDLER
 from ..players.StartGate import START_GATE
 from ..tools.MtcListener import CTimecode, MtcListener
 from . import loop_mode
-from .run_cue import current_pass
+from .run_cue import current_pass, still_own
 
 # Node-side throttle constant for future cue percentage updates sent to the
 # Controller via NNG (Tier 1 of the two-tier throttle strategy).
@@ -70,39 +70,55 @@ def loop_fadeCue(cue: FadeCue, mtc: MtcListener):
     The actual fade is driven by gradient-motiond over OSC; this loop simply
     blocks until the FadeCue's _end_mtc is reached so general cue lifecycle
     (auto-disarm of the FadeCue itself in go_threaded's end-of-cue path) only
-    fires after the fade has elapsed. _start_mtc / _end_mtc are set by
-    ActionHandler._handle_fade_action at dispatch time.
-
-    Every node walks the chain and runs this loop, but only the node where the
-    action target is local actually dispatches the fade and stamps _end_mtc —
-    on the others the handler bails early and _end_mtc still holds
-    Cue.__init__'s zero CTimecode (or a stale value from a previous GO). Those
-    nodes MUST hold for the same duration anyway: their instant remove_cue
-    would reach the controller first and grey out the cue in the UI
-    (status 1 → 100) while the fade is still running on the owner node. Fall
-    back to now + duration so every node's illumination window matches the
-    fade.
+    fires after the fade has elapsed. run_actionCue sets _end_mtc on every
+    node, whether or not the fade goes out here, so every node lights the cue
+    for the same time and hands over at the same instant (1amfwm7qc40). No
+    end (no duration, or its target is off): there is nothing to hold.
     """
-    now_ms = mtc.main_tc.milliseconds_rounded
     end_mtc = getattr(cue, "_end_mtc", None)
-    if end_mtc is not None and end_mtc.milliseconds_rounded > now_ms:
-        end_ms = end_mtc.milliseconds_rounded
-    else:
-        duration = getattr(cue, "duration", None)
-        duration_ms = duration.milliseconds_rounded if duration is not None else 0
-        if duration_ms <= 0:
-            return
-        end_ms = now_ms + duration_ms
-        Logger.debug(
-            f"FadeCue {cue.id}: no dispatched _end_mtc on this node; holding"
-            f" for duration ({duration_ms}ms)"
-        )
+    if end_mtc is None:
+        return
+    end_ms = end_mtc.milliseconds_rounded
 
     while mtc.main_tc.milliseconds_rounded < end_ms:
         if getattr(cue, "_stop_requested", False):
             Logger.info(f"FadeCue {cue.id} loop cancelled by stop request")
             return
         sleep(0.02)
+
+
+def _superseded(cue):
+    """Tells whether a newer GO has the cue. Compared with the generation of
+    the pass this thread runs (go_threaded's context), not with the cue's as
+    read here, after the reveal: a GO landing in between (H3) makes that the
+    NEW pass's (869feynrj, review fix 6; 1amfwm7pwmh)."""
+    ctx = current_pass()
+    pass_gen = (
+        ctx.gen
+        if ctx is not None and ctx.owner is cue
+        else getattr(cue, "_go_generation", 0)
+    )
+    return lambda: getattr(cue, "_go_generation", 0) != pass_gen
+
+
+def _next_pass(cue, base_ms, done, pass_ms, duration) -> bool:
+    """The start and the end of the pass after ``done`` passes, written on the
+    cue: from the absolute instant with a pass length in ms (G20), else one
+    ``duration`` after the last end. False, and nothing written, when the cue
+    is no longer this thread's (1amfwm7pwmh)."""
+    with still_own(cue) as own:
+        if not own:
+            return False
+        last = cue._end_mtc
+        if pass_ms is not None:
+            cue._start_mtc = loop_mode.tc_at(last.framerate, base_ms + done * pass_ms)
+            cue._end_mtc = loop_mode.tc_at(
+                last.framerate, base_ms + (done + 1) * pass_ms
+            )
+        else:
+            cue._start_mtc = CTimecode(framerate=last.framerate, frames=last.frames)
+            cue._end_mtc = cue._start_mtc + duration
+        return True
 
 
 @loop_cue.register
@@ -133,17 +149,8 @@ def loop_audioCue(cue: AudioCue, mtc: MtcListener, on_last_loop=None):
         f"Running audio cue loop {cue.id}, cue.loop={cue.loop}"
         f"(type={type(cue.loop).__name__})"
     )
-    go_gen = getattr(cue, "_go_generation", 0)
     period = loop_mode.period_of(cue)
-    # The pass this thread runs (go_threaded's context): its own generation.
-    # go_gen above is read at loop entry, after the reveal; a GO landing in
-    # between (H3) makes it the NEW pass's, so the end-of-pass /mtcfollow 0
-    # compares against the pass's own (869feynrj, review fix 6).
-    ctx = current_pass()
-    pass_gen = ctx.gen if ctx is not None and ctx.owner is cue else go_gen
-
-    def stale() -> bool:
-        return getattr(cue, "_go_generation", 0) != go_gen
+    stale = _superseded(cue)
 
     try:
         loop_counter = 0
@@ -182,7 +189,10 @@ def loop_audioCue(cue: AudioCue, mtc: MtcListener, on_last_loop=None):
                     Logger.info(f"Audio loop {cue.id} superseded by a newer GO (inner)")
                     return
                 if loop_mode.wrap_active(cue):
-                    loop_mode.check_wrap_ack(cue, PLAYER_HANDLER.audio_player(cue))
+                    player = PLAYER_HANDLER.audio_player(cue)
+                    with still_own(cue) as own:
+                        if own:
+                            loop_mode.check_wrap_ack(cue, player)
                 sleep(0.02)
 
             Logger.info(
@@ -199,20 +209,10 @@ def loop_audioCue(cue: AudioCue, mtc: MtcListener, on_last_loop=None):
             )
 
             if cue._local and will_loop_again:
-                if period is not None:
-                    framerate = cue._end_mtc.framerate
-                    cue._start_mtc = loop_mode.tc_at(
-                        framerate, base_ms + loop_counter * period.ms
-                    )
-                    cue._end_mtc = loop_mode.tc_at(
-                        framerate, base_ms + (loop_counter + 1) * period.ms
-                    )
-                else:
-                    cue._start_mtc = CTimecode(
-                        framerate=cue._end_mtc.framerate,
-                        frames=cue._end_mtc.frames,
-                    )
-                    cue._end_mtc = cue._start_mtc + duration
+                pass_ms = period.ms if period is not None else None
+                if not _next_pass(cue, base_ms, loop_counter, pass_ms, duration):
+                    Logger.info(f"Audio loop {cue.id}: its run is over")
+                    return
 
                 if loop_mode.wrap_active(cue):
                     # The player wraps by itself: re-send /loop (idempotent; a
@@ -268,7 +268,7 @@ def loop_audioCue(cue: AudioCue, mtc: MtcListener, on_last_loop=None):
                 if START_GATE.follow_off(
                     PLAYER_HANDLER.audio_player(cue),
                     cue._osc,
-                    still_current=lambda: getattr(cue, "_go_generation", 0) == pass_gen,
+                    still_current=lambda: not stale(),
                 ):
                     Logger.info(
                         "Audio mtcfollow disabled",
@@ -356,6 +356,7 @@ def loop_videoCue(cue: VideoCue, mtc: MtcListener, on_last_loop=None):
         f"Running video cue loop {cue.id}, cue.loop={cue.loop}"
         f"(type={type(cue.loop).__name__})"
     )
+    stale = _superseded(cue)
 
     try:
         loop_counter = 0
@@ -400,6 +401,9 @@ def loop_videoCue(cue: VideoCue, mtc: MtcListener, on_last_loop=None):
             if cue._stop_requested:
                 Logger.info(f"Video loop {cue.id} cancelled by stop request")
                 return
+            if stale():
+                Logger.info(f"Video loop {cue.id} superseded by a newer GO")
+                return
             _start_of_last_loop(cue, loop_counter, on_last_loop)
             # Future: uncomment to enable percentage progress updates.
             # last_status_update = 0.0
@@ -408,6 +412,9 @@ def loop_videoCue(cue: VideoCue, mtc: MtcListener, on_last_loop=None):
                     Logger.info(
                         f"Video loop {cue.id} cancelled by stop request (inner)"
                     )
+                    return
+                if stale():
+                    Logger.info(f"Video loop {cue.id} superseded by a newer GO (inner)")
                     return
                 sleep(0.02)
                 # Future: uncomment to enable percentage progress updates.
@@ -434,20 +441,9 @@ def loop_videoCue(cue: VideoCue, mtc: MtcListener, on_last_loop=None):
             will_loop_again = cue.loop < 1 or loop_counter < cue.loop
 
             if cue._local and will_loop_again:
-                if pass_ms is not None:
-                    framerate = cue._end_mtc.framerate
-                    cue._start_mtc = loop_mode.tc_at(
-                        framerate, base_ms + loop_counter * pass_ms
-                    )
-                    cue._end_mtc = loop_mode.tc_at(
-                        framerate, base_ms + (loop_counter + 1) * pass_ms
-                    )
-                else:
-                    cue._start_mtc = CTimecode(
-                        framerate=cue._end_mtc.framerate,
-                        frames=cue._end_mtc.frames,
-                    )
-                    cue._end_mtc = cue._start_mtc + duration
+                if not _next_pass(cue, base_ms, loop_counter, pass_ms, duration):
+                    Logger.info(f"Video loop {cue.id}: its run is over")
+                    return
 
                 if wrap:
                     # The layer wraps by itself: re-send /loop + /loop/period

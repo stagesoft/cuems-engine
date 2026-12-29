@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 from cuemsutils.cues import ActionCue, AudioCue, CueList, DmxCue, VideoCue
 from cuemsutils.cues.Cue import Cue
+from cuemsutils.cues.FadeCue import FadeCue
 from cuemsutils.log import Logger
 from cuemsutils.tools.CTimecode import CTimecode
 
@@ -62,7 +63,10 @@ def _setup_section(cue=None):
 
 # The pass this thread runs (869feynrj): the cue that owns it (a CueList's
 # child plays inside its parent's pass), its go generation, and the reveal's
-# decision taken under CueHandler._lock (follow committed or not). Installed
+# decisions taken under CueHandler._lock (follow committed or not; for a
+# FadeCue, whether this node does the fade), and the STOP/load epoch it was
+# started in (arm_epoch: whatever the thread does belongs to that run,
+# CueHandler.run_over_locked). Installed
 # by CueHandler.go_threaded for the whole pass, so a reader on the same thread
 # (reveal_audioCue, loop_audioCue) compares against THIS pass and not against
 # the cue's attributes, which a newer pass may already have reset.
@@ -70,10 +74,17 @@ _PASS = threading.local()
 
 
 @contextmanager
-def installed_pass(go_gen: int, owner=None):
+def installed_pass(go_gen: int, owner=None, arm_epoch: int | None = None, handler=None):
     """Install the pass context for this thread (see _PASS)."""
     previous = getattr(_PASS, "ctx", None)
-    ctx = SimpleNamespace(gen=go_gen, owner=owner, follow_committed=None)
+    ctx = SimpleNamespace(
+        gen=go_gen,
+        owner=owner,
+        arm_epoch=arm_epoch,
+        handler=handler,
+        follow_committed=None,
+        fade_here=None,
+    )
     _PASS.ctx = ctx
     try:
         yield ctx
@@ -84,6 +95,19 @@ def installed_pass(go_gen: int, owner=None):
 def current_pass():
     """The pass context of this thread, or None (tests, direct calls)."""
     return getattr(_PASS, "ctx", None)
+
+
+@contextmanager
+def still_own(cue):
+    """CueHandler.still_own for this thread's pass: the lock held, and
+    whether the cue is still its own. Without a pass (tests, direct calls) it
+    is, and no lock is taken."""
+    handler = getattr(current_pass(), "handler", None)
+    if handler is None:
+        yield True
+        return
+    with handler.still_own(cue) as own:
+        yield own
 
 
 def _skipped(cue) -> None:
@@ -233,6 +257,9 @@ def run_actionCue(cue: ActionCue, mtc: MtcListener, frozen_mtc_ms: float = None)
     # _start_mtc so CueHandler._reveal_wait gates it — otherwise the action would
     # fire at dispatch (a full body early) instead of at its own timeline slot.
     # The action is EXECUTED in reveal_cue() once live MTC reaches _start_mtc.
+    # A FadeCue gets its end here too, on every node, from the script alone:
+    # whether the fade goes out is known on its target's node only, and the
+    # next cue of an Auto follow must start at one instant (1amfwm7qc40).
     if frozen_mtc_ms is not None:
         start_mtc = CTimecode(
             framerate=mtc.main_tc.framerate, start_seconds=frozen_mtc_ms / 1000
@@ -246,6 +273,13 @@ def run_actionCue(cue: ActionCue, mtc: MtcListener, frozen_mtc_ms: float = None)
             _skipped(cue)
             return
         cue._start_mtc = start_mtc
+        if isinstance(cue, FadeCue):
+            length = cue.duration
+            cue._end_mtc = (
+                start_mtc + length.return_in_other_framerate(mtc.main_tc.framerate)
+                if getattr(length, "milliseconds_rounded", 0) > 0
+                else None
+            )
     return
 
 
@@ -420,9 +454,10 @@ def _audio_ports_ok_at_go(cue, selfgate: bool = False) -> bool:
                 f"Audio cue {cue.id}: its wiring check at arm did not succeed; "
                 "checking and repairing it at GO"
             )
-            cue._wiring_ok = _timed_wiring_check(
-                cue, mixer, player_name, selected_outputs, "GO"
-            )
+            ok = _timed_wiring_check(cue, mixer, player_name, selected_outputs, "GO")
+            with still_own(cue) as own:
+                if own:
+                    cue._wiring_ok = ok
     except Exception as e:
         Logger.warning(f"Could not validate/connect player to mixer: {e}")
     return True
@@ -930,6 +965,13 @@ def reveal_videoCue(cue: VideoCue, mtc, frozen_mtc_ms: float = None):
     Logger.info(f"Video cue {cue.id} revealed: {len(layer_ids)} layer(s) visible")
 
 
+def _start_ack_clock(cue) -> None:
+    """The 1 s in which the player must say it wraps (loop_mode)."""
+    with still_own(cue) as own:
+        if own:
+            cue._wrap_reveal_t = monotonic()
+
+
 @reveal_cue.register
 def reveal_audioCue(cue: AudioCue, mtc, frozen_mtc_ms: float = None):
     if getattr(cue, "_osc", None) is None:
@@ -959,7 +1001,7 @@ def reveal_audioCue(cue: AudioCue, mtc, frozen_mtc_ms: float = None):
                 )
             except Exception as e:
                 Logger.warning(f"reveal_audioCue: /loop failed: {e}")
-            cue._wrap_reveal_t = monotonic()
+            _start_ack_clock(cue)
         Logger.info(
             f"Audio cue {cue.id} revealed: started by itself (follow committed)"
         )
@@ -979,7 +1021,7 @@ def reveal_audioCue(cue: AudioCue, mtc, frozen_mtc_ms: float = None):
             )
         except Exception as e:
             Logger.warning(f"reveal_audioCue: /loop failed: {e}")
-        cue._wrap_reveal_t = monotonic()
+        _start_ack_clock(cue)
     try:
         player = PLAYER_HANDLER.audio_player(cue)
         if loop_mode.player_selfgate(player):
@@ -1044,7 +1086,8 @@ def reveal_cueList(cue: CueList, mtc, frozen_mtc_ms: float = None):
 def blank_cue(cue: Cue, mtc: MtcListener):
     """Hide a cue's output at its body end, WITHOUT disarming it.
 
-    Used by the pause/go_at_end postwait tail: loop_videoCue leaves /loop 1 on,
+    Used by a stop action whose target starts again later (1amfwm7qc43) and by
+    the pause/go_at_end postwait tail: loop_videoCue leaves /loop 1 on,
     so an undisarmed video keeps visibly wrap-looping after the body ends —
     blank_cue hides it while the cue stays in _armed_cues (STOP-reachable
     through the whole tail; disarming here instead would make the tail
@@ -1068,7 +1111,4 @@ def blank_videoCue(cue: VideoCue, mtc):
             Logger.warning(
                 f"blank_videoCue: /visible 0 failed for layer {layer_id}: {e}"
             )
-    Logger.info(
-        f"Video cue {cue.id} blanked for postwait tail:"
-        f" {len(layer_ids)} layer(s) hidden"
-    )
+    Logger.info(f"Video cue {cue.id} blanked:" f" {len(layer_ids)} layer(s) hidden")

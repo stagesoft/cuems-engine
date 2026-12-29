@@ -228,4 +228,4 @@ class TestArmNeverDisarmsAPlayingCue:
         ch = _ch()
         cue = self._cue(playing=False)
         assert ch.arm(cue, init=True) is False
-        ch.disarm.assert_called_once_with(cue, reason="disabled")
+        ch.disarm.assert_called_once_with(cue, reason="disabled", flagged=cue)

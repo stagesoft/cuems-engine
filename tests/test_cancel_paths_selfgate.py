@@ -424,7 +424,11 @@ class TestActionStops:
         assert res["status"] == "applied"
         assert client.cancels() == [([1, 5], True)] and _kinds(player) == [kind]
         assert cue._go_generation == 2
-        ch.disarm.assert_called_once_with(cue, reason="stop_action")
+        ch.disarm.assert_called_once_with(
+            cue,
+            reason="stop_action",
+            mark=AH._StopMark(2, getattr(cue, "_pass", None)),
+        )
 
     @pytest.mark.parametrize(
         "revealed, kind", [(True, "stop_of_playing"), (False, "cancel")]
