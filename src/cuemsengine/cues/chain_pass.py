@@ -254,6 +254,19 @@ class Pass:
                 return k
         return None
 
+    def place_of(self, cue):
+        """(anchor, entry, position) of ``cue``: what orders two steps due at
+        one instant (CueHandler._add_steps), or None."""
+        position = self.position_of(cue)
+        if position is None:
+            return None
+        entry = self.entry
+        return (
+            self.anchor_ms if self.anchor_ms is not None else 0.0,
+            str(getattr(entry, "id", entry)),
+            position,
+        )
+
     def __repr__(self):
         entry = self.entry
         return (
@@ -376,6 +389,76 @@ def _count(value, recs, instant, root):
     return value
 
 
+# ---- since when a cue is off (1amfwm7qc40): what target_on() reads ----------
+
+#: off since before any instant: the script's flag, or the flag a STOP left
+_OFF_ALWAYS = (0, float("-inf"), False, None)
+#: id(cue) -> (cue, the folded record since which it is off); a STOP empties it
+_SWITCHED_OFF: dict = {}
+
+
+def _base_off(cue):
+    """The record since which the cue is off without its pending ones, or None
+    (it is on). Call with _FLAG_LOCK, as the four below."""
+    if _base(cue):
+        return None
+    return _SWITCHED_OFF.get(id(cue), (cue, _OFF_ALWAYS))[1]
+
+
+def _keep_off(cue, off) -> None:
+    if off is None:
+        _SWITCHED_OFF.pop(id(cue), None)
+    else:
+        _SWITCHED_OFF[id(cue)] = (cue, off)
+
+
+def _off_after(off, rec):
+    """The record since which the flag is off, once ``rec`` counts (None: on)."""
+    return None if rec[2] else (off if off is not None else rec)
+
+
+def _off_since(cue, instant, root):
+    off = _base_off(cue)
+    for rec in _records(cue):
+        if _counts(rec[1], rec[0], instant, root):
+            off = _off_after(off, rec)
+    return off
+
+
+def target_on(cue, instant, root, last_stop=0) -> bool:
+    """Whether a fade at ``instant`` finds its target on, the same on every
+    node (1amfwm7qc40): its flag is on there, or it was switched off after its
+    last round was decided. A switch-off counts from the next round on, also
+    once the target has ended. A pass older than ``last_stop`` (the epoch of
+    the last STOP) is no round."""
+    with _FLAG_LOCK:
+        off = _off_since(cue, instant, root)
+    if off is None:
+        return True
+    # A newer GO writes its pass as soon as it is heard, before the fade on
+    # one node and after it on another: until its anchor the round is the one
+    # before.
+    p = getattr(cue, "_pass", None)
+    if p is not None and p.anchor_ms is not None and p.anchor_ms > instant:
+        p = getattr(cue, "_pass_before", None)
+    if p is None or p.epoch <= last_stop:
+        return False
+    arrival = p.arrival_of(cue)
+    if arrival is None:
+        return False
+    start = arrival + _ms(cue.prewait)
+    # An owner decides up to W before the start: read there, a target that
+    # plays is never called off.
+    due = start - W_MS
+    decided = max(due, p.anchor_ms if p.anchor_ms is not None else arrival)
+    if start > instant or _counts(off[1], off[0], decided, p.root_seq):
+        return False
+    # A disable action at the very instant the owners decide: the steps of a
+    # node take the one whose place comes first (StepOrder).
+    place = off[3] if len(off) > 3 else None
+    return not (off[1] == due and place is not None and place < p.place_of(cue))
+
+
 def ui_toggle(cue, value, sent_ms, now_ms, seq) -> bool:
     """A UI toggle reaches this node (the receive hook, in bus order). The flag
     is set at once, whether or not it changes; a record ``(seq, sent + W,
@@ -413,16 +496,19 @@ def _append(cue, value, since, seq) -> None:
         _WITH_RECORDS[id(cue)] = cue
 
 
-def action_toggle(cue, value, instant_ms, root_seq=0) -> bool:
+def action_toggle(cue, value, instant_ms, root_seq=0, place=None) -> bool:
     """An ``enable`` / ``disable`` ActionCue writes the flag at its start, on
     every node: after the UI toggles that count at that instant and before
-    the others, which stay pending and keep the last word (S72). Returns the
+    the others, which stay pending and keep the last word (S72). ``place``:
+    the action's place in its pass (Pass.place_of), for target_on. Returns the
     flag the cue has afterwards (``cue.enabled``)."""
     value = bool(value)
     with _FLAG_LOCK:
         recs = _records(cue)
         later = [r for r in recs if not _counts(r[1], r[0], instant_ms, root_seq)]
         _check_late(cue, instant_ms, root_seq, later=later)
+        off = _off_since(cue, instant_ms, root_seq)
+        _keep_off(cue, _off_after(off, (float("inf"), instant_ms, value, place)))
         cue._toggle_base = value
         recs[:] = later
         live = later[-1][2] if later else value
@@ -479,10 +565,12 @@ def retire(floor_ms, cues=None) -> int:
             if not recs:
                 continue
             base = _base(cue)
+            off = _base_off(cue)
             gone = []
             while recs and recs[0][1] < floor_ms:
                 rec = recs.pop(0)
                 base = rec[2]
+                off = _off_after(off, rec)
                 gone.append(rec)
             if not gone:
                 continue
@@ -495,6 +583,7 @@ def retire(floor_ms, cues=None) -> int:
                 retired[0] = retired[1].pop(0)[2]
             cue._toggle_retired = retired
             cue._toggle_base = base
+            _keep_off(cue, off)
             if not recs:
                 _WITH_RECORDS.pop(id(cue), None)
     return folded
@@ -510,8 +599,10 @@ def forget(cues=None) -> None:
     with _FLAG_LOCK:
         if cues is None:
             cues = list(_WITH_RECORDS.values())
+            _SWITCHED_OFF.clear()
         for cue in cues:
             _WITH_RECORDS.pop(id(cue), None)
+            _SWITCHED_OFF.pop(id(cue), None)
             d = getattr(cue, "__dict__", None)
             if not d:
                 continue

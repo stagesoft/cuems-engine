@@ -277,6 +277,7 @@ def _make_cue(spec: dict, node: str):
             _set(cue, "action_type", "fade_action")
         except Exception:
             pass
+        _set(cue, "duration", timecode(spec["body"]))
         cue._action_target_object = None
     return cue
 
@@ -471,9 +472,19 @@ class SimNode:
         START_GATE.commit_follow = lambda cue, player, client, gen: True
         START_GATE.cancel = lambda *a, **k: "sim"
 
+        import cuemsengine.cues.run_cue  # noqa: F401  (the package has a function of that name)
+
+        RC = sys.modules["cuemsengine.cues.run_cue"]
+
         def run_cue(cue, mtc, frozen_mtc_ms=None):
             start = float(frozen_mtc_ms) if frozen_mtc_ms is not None else clock.now
-            from cuemsutils.cues import AudioCue, VideoCue
+            from cuemsutils.cues import ActionCue, AudioCue, DmxCue, VideoCue
+
+            if isinstance(cue, ActionCue):
+                # the engine's own setup: a fade's end is written there
+                RC.run_actionCue(cue, mtc, frozen_mtc_ms)
+                cue._reveal_ready = True
+                return
 
             for c in (cue, getattr(cue, "_marked_child", None)):
                 if c is None:
@@ -481,11 +492,9 @@ class SimNode:
                 c._start_mtc = _Tc(start)
                 c._reveal_ready = True
                 c._osc = object()
-                if isinstance(c, (AudioCue, VideoCue)):
-                    # the real setup puts the media's end there (run_cue)
+                if isinstance(c, (AudioCue, VideoCue, DmxCue)):
+                    # the real setup puts the body's end there (run_cue)
                     c._end_mtc = _Tc(start + getattr(c, "_sim_body_ms", 0.0))
-            from cuemsutils.cues import DmxCue
-
             if isinstance(cue, DmxCue):
                 from cuemsutils.log import Logger
 
@@ -522,7 +531,6 @@ class SimNode:
             end = start + body
             gen = getattr(cue, "_go_generation", 0)
             CH.CUE_HANDLER._wait_mtc(cue, mtc, end, gen)
-            cue._end_mtc = _Tc(end)
 
         CH.run_cue = run_cue
         CH.reveal_cue = reveal_cue

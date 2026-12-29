@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 from cuemsutils.cues import ActionCue, AudioCue, CueList, DmxCue, VideoCue
 from cuemsutils.cues.Cue import Cue
+from cuemsutils.cues.FadeCue import FadeCue
 from cuemsutils.log import Logger
 from cuemsutils.tools.CTimecode import CTimecode
 
@@ -62,7 +63,8 @@ def _setup_section(cue=None):
 
 # The pass this thread runs (869feynrj): the cue that owns it (a CueList's
 # child plays inside its parent's pass), its go generation, and the reveal's
-# decision taken under CueHandler._lock (follow committed or not). Installed
+# decisions taken under CueHandler._lock (follow committed or not; for a
+# FadeCue, whether this node does the fade). Installed
 # by CueHandler.go_threaded for the whole pass, so a reader on the same thread
 # (reveal_audioCue, loop_audioCue) compares against THIS pass and not against
 # the cue's attributes, which a newer pass may already have reset.
@@ -73,7 +75,9 @@ _PASS = threading.local()
 def installed_pass(go_gen: int, owner=None):
     """Install the pass context for this thread (see _PASS)."""
     previous = getattr(_PASS, "ctx", None)
-    ctx = SimpleNamespace(gen=go_gen, owner=owner, follow_committed=None)
+    ctx = SimpleNamespace(
+        gen=go_gen, owner=owner, follow_committed=None, fade_here=None
+    )
     _PASS.ctx = ctx
     try:
         yield ctx
@@ -233,6 +237,9 @@ def run_actionCue(cue: ActionCue, mtc: MtcListener, frozen_mtc_ms: float = None)
     # _start_mtc so CueHandler._reveal_wait gates it — otherwise the action would
     # fire at dispatch (a full body early) instead of at its own timeline slot.
     # The action is EXECUTED in reveal_cue() once live MTC reaches _start_mtc.
+    # A FadeCue gets its end here too, on every node, from the script alone:
+    # whether the fade goes out is known on its target's node only, and the
+    # next cue of an Auto follow must start at one instant (1amfwm7qc40).
     if frozen_mtc_ms is not None:
         start_mtc = CTimecode(
             framerate=mtc.main_tc.framerate, start_seconds=frozen_mtc_ms / 1000
@@ -246,6 +253,13 @@ def run_actionCue(cue: ActionCue, mtc: MtcListener, frozen_mtc_ms: float = None)
             _skipped(cue)
             return
         cue._start_mtc = start_mtc
+        if isinstance(cue, FadeCue):
+            length = cue.duration
+            cue._end_mtc = (
+                start_mtc + length.return_in_other_framerate(mtc.main_tc.framerate)
+                if getattr(length, "milliseconds_rounded", 0) > 0
+                else None
+            )
     return
 
 
