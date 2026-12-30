@@ -71,6 +71,12 @@ MTC starts running as soon as a project is loaded and ready — **before** the f
 
 The engine's `MtcListener` reads MTC from ALSA `Midi Through Port-0` (delivered by rtpmidid on nodes); on the controller the MTC *source* is a `libmtcmaster` `MtcMaster` (ALSA client ~130). The controller stays at libmtcmaster's default `FR_25` — the engine never binds `MTCSender_setFrameRate`, so **CUEMS MTC is always 25 fps**; players translate that to media fps.
 
+**The full frame of every 2 s is not a jump (869e1h656).** While it runs, `libmtcmaster` sends one between two sets of quarter frames, with the
+sender's position of that instant: 2 frames ahead of the last set, whose value is 70 ms old when its last piece arrives. Engine and players follow the
+sets. `MtcListener` keeps its reading when a full frame is 1 to 5 frames ahead of a live one (a whole set in the last 0.5 s, and since the last full
+frame taken) and takes any other at once: a step back, so every STOP, a start, a seek. Up to 0.1.0rc6-16 it took them all, and 3 of 100 GOs, those
+pressed in the 70 ms after one, started 70-80 ms late.
+
 **Engine contract for MTC consumers across the 24 h wrap (1amfwm7fbqy).** Cue times are stamped in the engine's
 **own** 24h-extended domain (`milliseconds_exact` adds 86 400 000 ms for every wrap *this* engine has seen; reset at
 project load), while each player's `mtcreceiver` counts only the wraps *its* process has seen. Fixed consumers
