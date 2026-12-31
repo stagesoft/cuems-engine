@@ -540,6 +540,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#cuemsengine.tools.MtcListener.MtcListener.__is_periodic_full_frame" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        __is_periodic_full_frame
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#cuemsengine.tools.MtcListener.MtcListener.interpolated_ms" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1066,6 +1077,17 @@
   
     <nav class="md-nav" aria-label="MtcListener">
       <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#cuemsengine.tools.MtcListener.MtcListener.__is_periodic_full_frame" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        __is_periodic_full_frame
+      
+    </span>
+  </a>
+  
+</li>
         
           <li class="md-nav__item">
   <a href="#cuemsengine.tools.MtcListener.MtcListener.interpolated_ms" class="md-nav__link">
@@ -3271,14 +3293,7 @@ Must be non-blocking — invoked from the asyncio loop.</p>
 
               <details class="mkdocstrings-source">
                 <summary>Source code in <code>src/cuemsengine/tools/MtcListener.py</code></summary>
-                <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 22</span>
-<span class="normal"> 23</span>
-<span class="normal"> 24</span>
-<span class="normal"> 25</span>
-<span class="normal"> 26</span>
-<span class="normal"> 27</span>
-<span class="normal"> 28</span>
-<span class="normal"> 29</span>
+                <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 29</span>
 <span class="normal"> 30</span>
 <span class="normal"> 31</span>
 <span class="normal"> 32</span>
@@ -3613,7 +3628,47 @@ Must be non-blocking — invoked from the asyncio loop.</p>
 <span class="normal">361</span>
 <span class="normal">362</span>
 <span class="normal">363</span>
-<span class="normal">364</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">MtcListener</span><span class="p">(</span><span class="n">Thread</span><span class="p">):</span>
+<span class="normal">364</span>
+<span class="normal">365</span>
+<span class="normal">366</span>
+<span class="normal">367</span>
+<span class="normal">368</span>
+<span class="normal">369</span>
+<span class="normal">370</span>
+<span class="normal">371</span>
+<span class="normal">372</span>
+<span class="normal">373</span>
+<span class="normal">374</span>
+<span class="normal">375</span>
+<span class="normal">376</span>
+<span class="normal">377</span>
+<span class="normal">378</span>
+<span class="normal">379</span>
+<span class="normal">380</span>
+<span class="normal">381</span>
+<span class="normal">382</span>
+<span class="normal">383</span>
+<span class="normal">384</span>
+<span class="normal">385</span>
+<span class="normal">386</span>
+<span class="normal">387</span>
+<span class="normal">388</span>
+<span class="normal">389</span>
+<span class="normal">390</span>
+<span class="normal">391</span>
+<span class="normal">392</span>
+<span class="normal">393</span>
+<span class="normal">394</span>
+<span class="normal">395</span>
+<span class="normal">396</span>
+<span class="normal">397</span>
+<span class="normal">398</span>
+<span class="normal">399</span>
+<span class="normal">400</span>
+<span class="normal">401</span>
+<span class="normal">402</span>
+<span class="normal">403</span>
+<span class="normal">404</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">MtcListener</span><span class="p">(</span><span class="n">Thread</span><span class="p">):</span>
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">step_callback</span><span class="p">:</span> <span class="n">Callable</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -3634,6 +3689,12 @@ Must be non-blocking — invoked from the asyncio loop.</p>
         <span class="c1"># tuple assigned at once so a reader never pairs a value with another</span>
         <span class="c1"># value's stamp. None until the first frame. See interpolated_ms.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_interp_pair</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="nb">float</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="c1"># 869e1h656: when the last whole set of quarter frames was decoded, None</span>
+        <span class="c1"># until one is and after each full frame that is taken; and the piece</span>
+        <span class="c1"># that continues the set coming in, None if one is missing. See</span>
+        <span class="c1"># __is_periodic_full_frame.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_last_set_monotonic</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_next_piece</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">__open_port</span><span class="p">(</span><span class="n">port</span><span class="p">)</span>
 
         <span class="bp">self</span><span class="o">.</span><span class="n">step_callback</span> <span class="o">=</span> <span class="n">step_callback</span>
@@ -3812,6 +3873,25 @@ Must be non-blocking — invoked from the asyncio loop.</p>
         <span class="n">last</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">last_rx_monotonic</span>
         <span class="k">return</span> <span class="n">last</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="p">(</span><span class="n">monotonic</span><span class="p">()</span> <span class="o">-</span> <span class="n">last</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="n">max_age_s</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">__is_periodic_full_frame</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">timecode</span><span class="p">:</span> <span class="n">CTimecode</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""True for the full frame libmtcmaster sends every 2 s while it runs.</span>
+
+<span class="sd">        It says the sender's position of this instant. A set of quarter frames</span>
+<span class="sd">        says the position of its beginning, 70 ms ago when its last piece</span>
+<span class="sd">        arrives, and that is the time the players follow. Taken as a jump, the</span>
+<span class="sd">        periodic full frame put the reading 70-80 ms ahead until the next set,</span>
+<span class="sd">        and a GO pressed there started late (869e1h656).</span>
+
+<span class="sd">        Only a full frame AHEAD of a live reading is told apart. Position 0, a</span>
+<span class="sd">        step back, a longer jump, and any full frame while no whole set came</span>
+<span class="sd">        lately are a STOP, a start or a seek, and are taken at once.</span>
+<span class="sd">        """</span>
+        <span class="n">last</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_last_set_monotonic</span>
+        <span class="k">if</span> <span class="n">last</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">monotonic</span><span class="p">()</span> <span class="o">-</span> <span class="n">last</span> <span class="o">&gt;</span> <span class="n">LIVE_SET_MAX_AGE_S</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="n">ahead</span> <span class="o">=</span> <span class="n">timecode</span><span class="o">.</span><span class="n">frames</span> <span class="o">-</span> <span class="bp">self</span><span class="o">.</span><span class="n">main_tc</span><span class="o">.</span><span class="n">frames</span>
+        <span class="k">return</span> <span class="mi">1</span> <span class="o">&lt;=</span> <span class="n">ahead</span> <span class="o">&lt;=</span> <span class="n">RESYNC_MAX_FRAMES</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">__update_timecode</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">timecode</span><span class="p">):</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">main_tc</span> <span class="o">=</span> <span class="n">timecode</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_interp_pair</span> <span class="o">=</span> <span class="p">(</span><span class="n">timecode</span><span class="o">.</span><span class="n">milliseconds_exact</span><span class="p">,</span> <span class="n">monotonic</span><span class="p">())</span>
@@ -3883,6 +3963,8 @@ Must be non-blocking — invoked from the asyncio loop.</p>
         <span class="k">if</span> <span class="n">message</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"quarter_frame"</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">last_rx_monotonic</span> <span class="o">=</span> <span class="n">monotonic</span><span class="p">()</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">__quarter_frames</span><span class="p">[</span><span class="n">message</span><span class="o">.</span><span class="n">frame_type</span><span class="p">]</span> <span class="o">=</span> <span class="n">message</span><span class="o">.</span><span class="n">frame_value</span>
+            <span class="n">whole_so_far</span> <span class="o">=</span> <span class="n">message</span><span class="o">.</span><span class="n">frame_type</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_next_piece</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_next_piece</span> <span class="o">=</span> <span class="n">message</span><span class="o">.</span><span class="n">frame_type</span> <span class="o">+</span> <span class="mi">1</span> <span class="k">if</span> <span class="n">whole_so_far</span> <span class="k">else</span> <span class="kc">None</span>
             <span class="k">if</span> <span class="p">(</span><span class="n">message</span><span class="o">.</span><span class="n">frame_type</span> <span class="o">==</span> <span class="mi">3</span><span class="p">)</span> <span class="ow">or</span> <span class="p">(</span><span class="n">message</span><span class="o">.</span><span class="n">frame_type</span> <span class="o">==</span> <span class="mi">7</span><span class="p">):</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">__update_timecode</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">main_tc</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
             <span class="c1">#    print('QF+:',self.main_tc)</span>
@@ -3890,6 +3972,8 @@ Must be non-blocking — invoked from the asyncio loop.</p>
                 <span class="n">tc</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">__mtc_decode_quarter_frames</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">__quarter_frames</span><span class="p">)</span>
                 <span class="c1">#    print('QFC:',tc)</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">__update_timecode</span><span class="p">(</span><span class="n">tc</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">whole_so_far</span><span class="p">:</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_last_set_monotonic</span> <span class="o">=</span> <span class="n">monotonic</span><span class="p">()</span>
         <span class="k">elif</span> <span class="n">message</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"sysex"</span><span class="p">:</span>
             <span class="c1"># check to see if this is a timecode frame</span>
             <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">message</span><span class="o">.</span><span class="n">data</span><span class="p">)</span> <span class="o">==</span> <span class="mi">8</span> <span class="ow">and</span> <span class="n">message</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="mi">0</span><span class="p">:</span><span class="mi">4</span><span class="p">]</span> <span class="o">==</span> <span class="p">(</span>
@@ -3901,8 +3985,12 @@ Must be non-blocking — invoked from the asyncio loop.</p>
                 <span class="bp">self</span><span class="o">.</span><span class="n">last_rx_monotonic</span> <span class="o">=</span> <span class="n">monotonic</span><span class="p">()</span>
                 <span class="n">data</span> <span class="o">=</span> <span class="n">message</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="mi">4</span><span class="p">:]</span>
                 <span class="n">tc</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">__mtc_decode</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
-                <span class="n">Logger</span><span class="o">.</span><span class="n">debug</span><span class="p">(</span><span class="s2">"FF:"</span> <span class="o">+</span> <span class="n">tc</span><span class="o">.</span><span class="fm">__str__</span><span class="p">())</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">__update_timecode</span><span class="p">(</span><span class="n">tc</span><span class="p">)</span>
+                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">__is_periodic_full_frame</span><span class="p">(</span><span class="n">tc</span><span class="p">):</span>
+                    <span class="n">Logger</span><span class="o">.</span><span class="n">debug</span><span class="p">(</span><span class="sa">f</span><span class="s2">"FF:</span><span class="si">{</span><span class="n">tc</span><span class="si">}</span><span class="s2"> periodic, reading kept at </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">main_tc</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="n">Logger</span><span class="o">.</span><span class="n">debug</span><span class="p">(</span><span class="sa">f</span><span class="s2">"FF:</span><span class="si">{</span><span class="n">tc</span><span class="si">}</span><span class="s2"> taken"</span><span class="p">)</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_last_set_monotonic</span> <span class="o">=</span> <span class="kc">None</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">__update_timecode</span><span class="p">(</span><span class="n">tc</span><span class="p">)</span>
                 <span class="c1"># Deliberately do NOT clear self.__quarter_frames here. Full</span>
                 <span class="c1"># frames (a seek, or libmtcmaster's ~2s periodic resync) never</span>
                 <span class="c1"># touch the QF buffer, and the QF decode fires only at</span>
@@ -3975,6 +4063,71 @@ Must be non-blocking — invoked from the asyncio loop.</p>
 <div class="doc doc-object doc-function">
 
 
+<h3 id="cuemsengine.tools.MtcListener.MtcListener.__is_periodic_full_frame" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">__is_periodic_full_frame</span><span class="p">(</span><span class="n">timecode</span><span class="p">)</span></code>
+
+</h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>True for the full frame libmtcmaster sends every 2 s while it runs.</p>
+<p>It says the sender's position of this instant. A set of quarter frames
+says the position of its beginning, 70 ms ago when its last piece
+arrives, and that is the time the players follow. Taken as a jump, the
+periodic full frame put the reading 70-80 ms ahead until the next set,
+and a GO pressed there started late (869e1h656).</p>
+<p>Only a full frame AHEAD of a live reading is told apart. Position 0, a
+step back, a longer jump, and any full frame while no whole set came
+lately are a STOP, a start or a seek, and are taken at once.</p>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>src/cuemsengine/tools/MtcListener.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">234</span>
+<span class="normal">235</span>
+<span class="normal">236</span>
+<span class="normal">237</span>
+<span class="normal">238</span>
+<span class="normal">239</span>
+<span class="normal">240</span>
+<span class="normal">241</span>
+<span class="normal">242</span>
+<span class="normal">243</span>
+<span class="normal">244</span>
+<span class="normal">245</span>
+<span class="normal">246</span>
+<span class="normal">247</span>
+<span class="normal">248</span>
+<span class="normal">249</span>
+<span class="normal">250</span>
+<span class="normal">251</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">__is_periodic_full_frame</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">timecode</span><span class="p">:</span> <span class="n">CTimecode</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""True for the full frame libmtcmaster sends every 2 s while it runs.</span>
+
+<span class="sd">    It says the sender's position of this instant. A set of quarter frames</span>
+<span class="sd">    says the position of its beginning, 70 ms ago when its last piece</span>
+<span class="sd">    arrives, and that is the time the players follow. Taken as a jump, the</span>
+<span class="sd">    periodic full frame put the reading 70-80 ms ahead until the next set,</span>
+<span class="sd">    and a GO pressed there started late (869e1h656).</span>
+
+<span class="sd">    Only a full frame AHEAD of a live reading is told apart. Position 0, a</span>
+<span class="sd">    step back, a longer jump, and any full frame while no whole set came</span>
+<span class="sd">    lately are a STOP, a start or a seek, and are taken at once.</span>
+<span class="sd">    """</span>
+    <span class="n">last</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_last_set_monotonic</span>
+    <span class="k">if</span> <span class="n">last</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">monotonic</span><span class="p">()</span> <span class="o">-</span> <span class="n">last</span> <span class="o">&gt;</span> <span class="n">LIVE_SET_MAX_AGE_S</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">False</span>
+    <span class="n">ahead</span> <span class="o">=</span> <span class="n">timecode</span><span class="o">.</span><span class="n">frames</span> <span class="o">-</span> <span class="bp">self</span><span class="o">.</span><span class="n">main_tc</span><span class="o">.</span><span class="n">frames</span>
+    <span class="k">return</span> <span class="mi">1</span> <span class="o">&lt;=</span> <span class="n">ahead</span> <span class="o">&lt;=</span> <span class="n">RESYNC_MAX_FRAMES</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h3 id="cuemsengine.tools.MtcListener.MtcListener.interpolated_ms" class="doc doc-heading">
             <code class="highlight language-python"><span class="n">interpolated_ms</span><span class="p">(</span><span class="n">now</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
 
@@ -3993,25 +4146,25 @@ frame it is main_tc as is.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/tools/MtcListener.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">188</span>
-<span class="normal">189</span>
-<span class="normal">190</span>
-<span class="normal">191</span>
-<span class="normal">192</span>
-<span class="normal">193</span>
-<span class="normal">194</span>
-<span class="normal">195</span>
-<span class="normal">196</span>
-<span class="normal">197</span>
-<span class="normal">198</span>
-<span class="normal">199</span>
-<span class="normal">200</span>
-<span class="normal">201</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">201</span>
 <span class="normal">202</span>
 <span class="normal">203</span>
 <span class="normal">204</span>
 <span class="normal">205</span>
-<span class="normal">206</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">interpolated_ms</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">now</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+<span class="normal">206</span>
+<span class="normal">207</span>
+<span class="normal">208</span>
+<span class="normal">209</span>
+<span class="normal">210</span>
+<span class="normal">211</span>
+<span class="normal">212</span>
+<span class="normal">213</span>
+<span class="normal">214</span>
+<span class="normal">215</span>
+<span class="normal">216</span>
+<span class="normal">217</span>
+<span class="normal">218</span>
+<span class="normal">219</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">interpolated_ms</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">now</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""The MTC position now, between two whole frames (869feynrj §4.5b).</span>
 
 <span class="sd">    main_tc advances in whole frames (quarter frames 3 and 7), 0-40 ms</span>
@@ -4058,18 +4211,18 @@ quarter frames arrive every ~10ms at 25fps, so 0.5s is generous.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/tools/MtcListener.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">208</span>
-<span class="normal">209</span>
-<span class="normal">210</span>
-<span class="normal">211</span>
-<span class="normal">212</span>
-<span class="normal">213</span>
-<span class="normal">214</span>
-<span class="normal">215</span>
-<span class="normal">216</span>
-<span class="normal">217</span>
-<span class="normal">218</span>
-<span class="normal">219</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">is_receiving</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">max_age_s</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.5</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">221</span>
+<span class="normal">222</span>
+<span class="normal">223</span>
+<span class="normal">224</span>
+<span class="normal">225</span>
+<span class="normal">226</span>
+<span class="normal">227</span>
+<span class="normal">228</span>
+<span class="normal">229</span>
+<span class="normal">230</span>
+<span class="normal">231</span>
+<span class="normal">232</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">is_receiving</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">max_age_s</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.5</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""True if an MTC message arrived within the last max_age_s seconds.</span>
 
 <span class="sd">    A listener that failed to open its port (or whose sender stopped)</span>
@@ -4104,12 +4257,12 @@ quarter frames arrive every ~10ms at 25fps, so 0.5s is generous.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/tools/MtcListener.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">181</span>
-<span class="normal">182</span>
-<span class="normal">183</span>
-<span class="normal">184</span>
-<span class="normal">185</span>
-<span class="normal">186</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">milliseconds</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">194</span>
+<span class="normal">195</span>
+<span class="normal">196</span>
+<span class="normal">197</span>
+<span class="normal">198</span>
+<span class="normal">199</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">milliseconds</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Deprecated alias of milliseconds_rounded</span>
 <span class="sd">    (CTimecode.milliseconds is deprecated).</span>
@@ -4137,9 +4290,9 @@ quarter frames arrive every ~10ms at 25fps, so 0.5s is generous.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/tools/MtcListener.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">177</span>
-<span class="normal">178</span>
-<span class="normal">179</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">milliseconds_exact</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">190</span>
+<span class="normal">191</span>
+<span class="normal">192</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">milliseconds_exact</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Float milliseconds from the current MTC."""</span>
     <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">main_tc</span><span class="o">.</span><span class="n">milliseconds_exact</span>
 </code></pre></div></td></tr></table></div>
@@ -4164,9 +4317,9 @@ quarter frames arrive every ~10ms at 25fps, so 0.5s is generous.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/tools/MtcListener.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">173</span>
-<span class="normal">174</span>
-<span class="normal">175</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">milliseconds_rounded</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">186</span>
+<span class="normal">187</span>
+<span class="normal">188</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">milliseconds_rounded</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Integer milliseconds from the current MTC."""</span>
     <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">main_tc</span><span class="o">.</span><span class="n">milliseconds_rounded</span>
 </code></pre></div></td></tr></table></div>
@@ -4203,24 +4356,24 @@ wrap accumulation on the callback thread.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/cuemsengine/tools/MtcListener.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">151</span>
-<span class="normal">152</span>
-<span class="normal">153</span>
-<span class="normal">154</span>
-<span class="normal">155</span>
-<span class="normal">156</span>
-<span class="normal">157</span>
-<span class="normal">158</span>
-<span class="normal">159</span>
-<span class="normal">160</span>
-<span class="normal">161</span>
-<span class="normal">162</span>
-<span class="normal">163</span>
-<span class="normal">164</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">164</span>
 <span class="normal">165</span>
 <span class="normal">166</span>
 <span class="normal">167</span>
-<span class="normal">168</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">reset_24h_state</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">168</span>
+<span class="normal">169</span>
+<span class="normal">170</span>
+<span class="normal">171</span>
+<span class="normal">172</span>
+<span class="normal">173</span>
+<span class="normal">174</span>
+<span class="normal">175</span>
+<span class="normal">176</span>
+<span class="normal">177</span>
+<span class="normal">178</span>
+<span class="normal">179</span>
+<span class="normal">180</span>
+<span class="normal">181</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">reset_24h_state</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Clear the 24h-wrap accumulator (control-plane reset).</span>
 
 <span class="sd">    Called from the engine's project-load/reset orchestration (NOT off the</span>
