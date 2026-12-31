@@ -19,6 +19,13 @@ if not os.path.exists("/dev/snd/seq"):
     mido.set_backend("mido.backends.rtmidi/UNIX_JACK")
 
 
+# 869e1h656: a full frame this many frames ahead of a live reading, at most, is
+# libmtcmaster's periodic one. It is always 2; the rest is for a lost piece.
+RESYNC_MAX_FRAMES = 5
+# How long a whole set of quarter frames (one each 80 ms) keeps a reading live.
+LIVE_SET_MAX_AGE_S = 0.5
+
+
 class MtcListener(Thread):
     def __init__(
         self,
@@ -40,6 +47,12 @@ class MtcListener(Thread):
         # tuple assigned at once so a reader never pairs a value with another
         # value's stamp. None until the first frame. See interpolated_ms.
         self._interp_pair: tuple[float, float] | None = None
+        # 869e1h656: when the last whole set of quarter frames was decoded, None
+        # until one is and after each full frame that is taken; and the piece
+        # that continues the set coming in, None if one is missing. See
+        # __is_periodic_full_frame.
+        self._last_set_monotonic: float | None = None
+        self._next_piece: int | None = None
         self.__open_port(port)
 
         self.step_callback = step_callback
@@ -218,6 +231,25 @@ class MtcListener(Thread):
         last = self.last_rx_monotonic
         return last is not None and (monotonic() - last) <= max_age_s
 
+    def __is_periodic_full_frame(self, timecode: CTimecode) -> bool:
+        """True for the full frame libmtcmaster sends every 2 s while it runs.
+
+        It says the sender's position of this instant. A set of quarter frames
+        says the position of its beginning, 70 ms ago when its last piece
+        arrives, and that is the time the players follow. Taken as a jump, the
+        periodic full frame put the reading 70-80 ms ahead until the next set,
+        and a GO pressed there started late (869e1h656).
+
+        Only a full frame AHEAD of a live reading is told apart. Position 0, a
+        step back, a longer jump, and any full frame while no whole set came
+        lately are a STOP, a start or a seek, and are taken at once.
+        """
+        last = self._last_set_monotonic
+        if last is None or monotonic() - last > LIVE_SET_MAX_AGE_S:
+            return False
+        ahead = timecode.frames - self.main_tc.frames
+        return 1 <= ahead <= RESYNC_MAX_FRAMES
+
     def __update_timecode(self, timecode):
         self.main_tc = timecode
         self._interp_pair = (timecode.milliseconds_exact, monotonic())
@@ -289,6 +321,8 @@ class MtcListener(Thread):
         if message.type == "quarter_frame":
             self.last_rx_monotonic = monotonic()
             self.__quarter_frames[message.frame_type] = message.frame_value
+            whole_so_far = message.frame_type in (0, self._next_piece)
+            self._next_piece = message.frame_type + 1 if whole_so_far else None
             if (message.frame_type == 3) or (message.frame_type == 7):
                 self.__update_timecode(self.main_tc + 1)
             #    print('QF+:',self.main_tc)
@@ -296,6 +330,8 @@ class MtcListener(Thread):
                 tc = self.__mtc_decode_quarter_frames(self.__quarter_frames)
                 #    print('QFC:',tc)
                 self.__update_timecode(tc)
+                if whole_so_far:
+                    self._last_set_monotonic = monotonic()
         elif message.type == "sysex":
             # check to see if this is a timecode frame
             if len(message.data) == 8 and message.data[0:4] == (
@@ -307,8 +343,12 @@ class MtcListener(Thread):
                 self.last_rx_monotonic = monotonic()
                 data = message.data[4:]
                 tc = self.__mtc_decode(data)
-                Logger.debug("FF:" + tc.__str__())
-                self.__update_timecode(tc)
+                if self.__is_periodic_full_frame(tc):
+                    Logger.debug(f"FF:{tc} periodic, reading kept at {self.main_tc}")
+                else:
+                    Logger.debug(f"FF:{tc} taken")
+                    self._last_set_monotonic = None
+                    self.__update_timecode(tc)
                 # Deliberately do NOT clear self.__quarter_frames here. Full
                 # frames (a seek, or libmtcmaster's ~2s periodic resync) never
                 # touch the QF buffer, and the QF decode fires only at

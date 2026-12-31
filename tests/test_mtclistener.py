@@ -465,3 +465,156 @@ class TestMtcListenerLiveness:
             assert listener.is_receiving(max_age_s=0.5) is True
         with patch("cuemsengine.tools.MtcListener.monotonic", return_value=100.6):
             assert listener.is_receiving(max_age_s=0.5) is False
+
+
+class TestPeriodicFullFrame:
+    """869e1h656: libmtcmaster sends a full frame every 2 s while it runs. It is
+    2 frames ahead of the last set of quarter frames, and the reading must not
+    move for it; a jump, a STOP and a start are taken at once, as before.
+
+    The messages go in as MtcMaster::threadedMethod sends them, on a clock of
+    the test's own: one piece each 10 ms, and the full frame between two sets.
+    """
+
+    DAY = 24 * 3600 * 25  # frames
+
+    @pytest.fixture
+    def rx(self):
+        with (
+            patch("mido.get_input_names", return_value=["MTC Port 1"]),
+            patch("cuemsengine.tools.MtcListener.monotonic") as clock,
+        ):
+            clock.return_value = 100.0
+            l = MtcListener(
+                port="MTC Port 1", step_callback=MagicMock(), reset_callback=MagicMock()
+            )
+            l.clock = clock
+            yield l
+
+    @staticmethod
+    def _fields(pos):
+        """hh, mm, ss, ff of the frame ``pos`` (0 = 00:00:00:00)."""
+        s, f = divmod(pos % TestPeriodicFullFrame.DAY, 25)
+        return s // 3600, s // 60 % 60, s % 60, f
+
+    def _full(self, l, pos):
+        h, m, s, f = self._fields(pos)
+        data = (127, 127, 1, 1, 0x20 | h, m, s, f)
+        l._MtcListener__handle_message(MagicMock(type="sysex", data=data))
+
+    def _set(self, l, pos, lost=(), first=0):
+        """One set of quarter frames for ``pos``. Returns the reading after
+        each piece: (whole frame, interpolated), both in frames from 0."""
+        h, m, s, f = self._fields(pos)
+        h |= 0x20  # 25 fps
+        nibbles = [f & 15, f >> 4, s & 15, s >> 4, m & 15, m >> 4, h & 15, h >> 4]
+        seen = []
+        for i in range(first, 8):
+            if i not in lost:
+                msg = MagicMock(type="quarter_frame", frame_type=i)
+                msg.frame_value = nibbles[i]
+                l._MtcListener__handle_message(msg)
+            seen.append((self._pos(l), l.interpolated_ms() / 40.0))
+            l.clock.return_value += 0.010
+        return seen
+
+    @staticmethod
+    def _pos(l):
+        return l.main_tc.milliseconds_exact / 40.0
+
+    def _start(self, l, pos, sets=3):
+        """A start at ``pos``: its full frame, then whole sets. Returns the
+        position of the next set."""
+        self._full(l, pos)
+        l.clock.return_value += 0.004
+        for _ in range(sets):
+            self._set(l, pos)
+            pos += 2
+        return pos
+
+    @pytest.mark.parametrize("start", [90000, DAY - 60], ids=["1h", "midnight"])
+    def test_the_reading_does_not_move(self, rx, start):
+        pos = self._start(rx, start)
+        steps, lags = [self._pos(rx)], []
+        for n in range(75):  # 6 s: 3 periodic full frames, midnight in between
+            if n % 25 == 10:
+                before, calls = rx.main_tc, rx.step_callback.call_count
+                self._full(rx, pos)
+                assert rx.main_tc is before
+                assert rx.step_callback.call_count == calls
+                assert rx.interpolated_ms() / 40.0 <= pos - 0.99
+            for i, (whole, interp) in enumerate(self._set(rx, pos)):
+                steps.append(whole)
+                lags.append(pos + i * 0.25 - interp)
+            pos += 2
+        assert all(0 <= b - a <= 1 for a, b in zip(steps, steps[1:]))
+        assert max(lags) - min(lags) < 0.05  # 2 ms
+        assert rx._24h_offset_frames == (self.DAY if start > 90000 else 0)
+        rx.reset_callback.assert_not_called()
+
+    @pytest.mark.parametrize("jump", [125, 6, -75, -3, -90000])
+    def test_a_jump_is_taken_at_once(self, rx, jump):
+        self._start(rx, 200000)
+        reading = round(self._pos(rx))
+        self._full(rx, reading + jump)
+        assert self._pos(rx) == reading + jump
+        # setTime sends one more from the thread it starts again
+        self._full(rx, reading + jump)
+        assert self._pos(rx) == reading + jump
+
+    def test_a_small_step_right_after_a_jump_is_taken(self, rx):
+        self._start(rx, 1000)  # live, but no set has come since the jump
+        self._full(rx, 5000)
+        self._full(rx, 5003)
+        assert self._pos(rx) == 5003
+
+    def test_after_a_jump_the_next_periodic_one_is_kept_out(self, rx):
+        self._start(rx, 1000)
+        pos = self._start(rx, 5000)
+        before = rx.main_tc
+        self._full(rx, pos)
+        assert rx.main_tc is before
+
+    @pytest.mark.parametrize("sets", [1, 2, 25, 40])
+    def test_stop_and_the_next_start_are_taken(self, rx, sets):
+        self._start(rx, 0, sets=sets)
+        rx.reset_callback.reset_mock()
+        self._full(rx, 0)
+        assert self._pos(rx) == 0
+        self._full(rx, 0)
+        assert self._pos(rx) == 0
+        assert rx.reset_callback.call_count == 2
+
+    def test_the_first_full_frame_is_taken(self, rx):
+        self._full(rx, 3)  # near 0, where a new listener's reading is
+        assert self._pos(rx) == 3
+
+    def test_a_listener_that_begins_in_the_middle_of_a_set(self, rx):
+        self._set(rx, 5000, first=5)  # its decode has 5 pieces of nothing
+        self._full(rx, 5002)
+        assert self._pos(rx) == 5002
+
+    def test_after_a_silence_it_is_taken(self, rx):
+        pos = self._start(rx, 1000)
+        rx.clock.return_value += 0.6
+        self._full(rx, pos)
+        assert self._pos(rx) == pos
+
+    @pytest.mark.parametrize("lost", [2, 7])
+    def test_one_lost_piece_does_not_let_it_in(self, rx, lost):
+        pos = self._start(rx, 1000)
+        self._set(rx, pos, lost=(lost,))
+        before = rx.main_tc
+        self._full(rx, pos + 2)
+        assert rx.main_tc is before
+        self._set(rx, pos + 2)
+        assert self._pos(rx) == pos + 2
+
+    @pytest.mark.parametrize("lost", [(0,), (4,)])
+    def test_sets_with_a_missing_piece_do_not_keep_it_live(self, rx, lost):
+        pos = self._start(rx, 1000)
+        for _ in range(8):  # 0.64 s
+            self._set(rx, pos, lost=lost)
+            pos += 2
+        self._full(rx, pos)
+        assert self._pos(rx) == pos
